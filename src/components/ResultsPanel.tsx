@@ -375,7 +375,7 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
         onClick={() => setShowAll((open) => !open)}
         disabled={!shown}
         aria-expanded={showAll}
-        className="flex w-full shrink-0 items-center gap-2 border-t border-line bg-page px-5 py-3 text-left text-[13px] text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+        className="flex h-11 w-full shrink-0 items-center gap-2 border-t border-line bg-page px-5 text-left text-[13px] text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
       >
         <span className="font-medium text-ink">{showAll ? 'Hide values' : 'All values'}</span>
         <span
