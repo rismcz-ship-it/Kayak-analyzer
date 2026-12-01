@@ -95,7 +95,7 @@ const post = (msg: WorkerMessage) => {
   messages.push(msg)
   if (msg.type === 'angle') angleMessages.push(msg)
 }
-handleSolveRequest(REQUEST, post)
+await handleSolveRequest(REQUEST, post)
 
 let sameBytes = before.length === positions.length
 for (let i = 0; sameBytes && i < before.length; i++) {
@@ -210,7 +210,7 @@ console.log('=== 4. a thrown solve maps to ok: false ===')
 const badMessages: WorkerMessage[] = []
 let threw = false
 try {
-  handleSolveRequest({ ...REQUEST, positions: positions.slice(), kgMm: -1 }, (msg) =>
+  await handleSolveRequest({ ...REQUEST, positions: positions.slice(), kgMm: -1 }, (msg) =>
     badMessages.push(msg),
   )
 } catch {
