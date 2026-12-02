@@ -33,14 +33,7 @@
 import { fmt, signed } from './format'
 import type { GzMarks } from './gz-marks'
 import type { GZPoint, TrimSolveResult } from './hydrostatics'
-import {
-  heelUsable,
-  kgUsable,
-  lcgUsable,
-  type StorageReader,
-  type StorageWriter,
-  weightUsable,
-} from './inputs'
+import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
 
 /** One slot's conditions. Heel 0 is upright; + heels the −Y side down. */
@@ -399,11 +392,17 @@ export function readRoster(read: StorageReader): RunRecord[] {
  * reason: a module that reached for the storage global itself could not be
  * driven from a suite, and a browser page whose storage throws on ACCESS
  * (private mode, quota) would throw inside this module instead of inside its
- * caller's catch. The writer is one `setItem`; a throwing one propagates to
- * the caller, exactly as a throwing reader is handled inside `readRoster`.
+ * caller's catch. The writer is one `setItem`.
+ *
+ * Whatever the WRITE RETURNS is handed straight back, which is what lets the
+ * caller classify a refusal that arrives asynchronously: the desktop store's
+ * write resolves once the settings file has been written, so `App.tsx` awaits
+ * the result and reports a failure through `rosterWriteRisk` instead of through
+ * a catch that can no longer be reached. A throwing writer still propagates
+ * exactly as a throwing reader is handled inside `readRoster`.
  */
-export function writeRoster(records: RunRecord[], write: StorageWriter): void {
-  write(COMPARE_STORAGE_KEY, encodeRoster(records))
+export function writeRoster<T>(records: RunRecord[], write: (key: string, value: string) => T): T {
+  return write(COMPARE_STORAGE_KEY, encodeRoster(records))
 }
 
 /** Remove exactly the target id; anything else is returned unchanged. */

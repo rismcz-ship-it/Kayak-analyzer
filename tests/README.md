@@ -19,7 +19,7 @@ for gating a change. Use `verify-*` for that.
 npm test
 ```
 
-Runs all twenty-three in order and stops at the first failure.
+Runs all twenty-five in order and stops at the first failure.
 
 | File                           | Validates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -47,6 +47,8 @@ Runs all twenty-three in order and stops at the first failure.
 | `verify-slot-solver.ts`        | Two slots resolving concurrently with one worker each and neither cancelling the other; the request carrying the slot inputs 1:1 (`kgMm` verbatim as a height) with the shared sweep constants; per-slot `cancel`; a re-solve dropping the stale run; a hostile request keeping exactly its seven keys                                                                                                                                                                                                |
 | `verify-compare-scene.ts`      | The two Compare scene seams: both midship waterlines on world Z 0, each wrapper at minus its own waterline (a wrapper signed the other way would float the deeper hull above the shallower one), the plane sized from the union, trim/heel posing leaving the plane alone, re-apply identity, dispose, purity                                                                                                                                                                                         |
 
+| `verify-host.ts` | The desktop seam in `src/lib/host.ts`: `isDesktop` in both directions, the native dialog's options and the `size_bytes` → `sizeBytes` mapping, a cancelled or plural pick dismissed without reaching `stl_meta`, `readStlBytes` returning the exact `ArrayBuffer`, `createStore`'s hydrated read, instant write-through, serialised in-order writes and recovery after a failed one, `localTransport` over a fake `localStorage` (including a throwing API), and `diskTransport`'s JSON bag — a first run, a corrupted file, a non-object and an array payload all read as a first run |
+
 ## Diagnostic scripts — `npm run test:print`
 
 ```bash
@@ -71,9 +73,9 @@ node tests/test-lcb.mjs
 
 ## Test data
 
-| File             | Description                                                                                                                                                                                                                                                     |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test-kayak.stl` | Sample kayak hull, 2.0 MB, 40,212 triangles. Committed to the repo — every `verify-*` suite reads it and fails at import without it, except `verify-analytic.ts`, `verify-box-identity.ts`, `verify-viewer-scene.ts` and `verify-inputs.ts`, which need no mesh |
+| File             | Description                                                                                                                                                                                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test-kayak.stl` | Sample kayak hull, 2.0 MB, 40,212 triangles. Committed to the repo — every `verify-*` suite reads it and fails at import without it, except `verify-analytic.ts`, `verify-box-identity.ts`, `verify-viewer-scene.ts`, `verify-inputs.ts` and `verify-host.ts`, which need no mesh |
 
 ## Notes
 
