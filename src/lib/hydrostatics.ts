@@ -16,6 +16,7 @@
 import {
   applyPitchY,
   applyRollX,
+  type BoundingBox,
   computeBounds,
   computeSurfaceAreaMm2,
   computeVolumeAndCentroid,
@@ -1333,6 +1334,76 @@ export function findDraft0Trim(
  * @param KG         Height of the centre of gravity above the keel, in mm.
  * @param heelAnglesDeg  Angles to sample; defaults to {@link DEFAULT_GZ_HEEL_ANGLES_DEG}.
  */
+/**
+ * One GZ-curve point, extracted from {@link compute_gz_curve_geometric} so both
+ * the serial curve and the fleet's per-angle jobs run the SAME arithmetic. The
+ * frame carries the mesh plus the four scalars the body needs; a worker
+ * rebuilding a frame from a message produces bit-identical numbers because it
+ * is these same doubles, not a re-derivation.
+ */
+export function gzPointAt(frame: GzAngleFrame, deg: number): GZPoint {
+  const phi = (deg * Math.PI) / 180
+  if (Math.abs(phi) < 1e-12) {
+    // GZ is identically zero at zero heel, so the arm is not measured here.
+    // The draft and deck freeboard still are: the 0° point is the lower
+    // anchor of the deck-edge immersion interpolation in `solveTrim`, and
+    // without it the first interpolation step has nothing to interpolate
+    // from. One draft solve per curve is the price of that anchor.
+    const r = findDraft0Trim(frame.positions, frame.targetKg, frame.kgMm, 0)
+    return {
+      heelDeg: deg,
+      GZ: 0,
+      draftMm: r.draftMm,
+      minFreeboardMm: Math.min(r.bowFreeboardMm, r.sternFreeboardMm),
+    }
+  }
+
+  // Heel about the hull's own centre, matching how findDraft0Trim applies
+  // roll internally.
+  const heeled = new Float32Array(frame.positions.length)
+  heeled.set(frame.positions)
+  applyRollX(heeled, phi, frame.centerY, frame.centerZ)
+
+  // Sink to the SAME displacement as the parent solve. findDraft0Trim owns
+  // heel, so it is called with heelRad = 0 on an already-heeled mesh.
+  const r = findDraft0Trim(heeled, frame.targetKg, frame.kgMm, 0)
+
+  // Re-clip for the immersed centroid. findDraft0Trim forces lcb.y onto the
+  // centreline, which is right for reporting LCB but destroys the very
+  // off-centreline offset GZ depends on.
+  const { clipped } = clipBelowPlane(heeled, r.waterlineZ)
+  const yB = computeVolumeAndCentroid(clipped).centroid.y
+
+  // G sits on the centreline, KG above the keel, before heel. Roll it by the
+  // same matrix about the same pivot.
+  const zG = frame.minZ + frame.kgMm - frame.centerZ
+  const yG = -zG * Math.sin(phi) + frame.centerY
+
+  // applyRollX carries +Y toward +Z, so a vertical force at y produces
+  // tau_x = +y·W about +X — the same +tau_x that produced the heel. Restoring
+  // therefore requires tau_x < 0, i.e. GZ = y_G - y_B.
+  const gz = yG - yB
+  return {
+    heelDeg: deg,
+    GZ: Number((Number.isFinite(gz) ? gz : 0).toFixed(1)),
+    draftMm: r.draftMm,
+    minFreeboardMm: Math.min(r.bowFreeboardMm, r.sternFreeboardMm),
+  }
+}
+
+/** The mesh + scalars one GZ-curve job needs (bounds from the DECIMATED mesh). */
+export interface GzAngleFrame {
+  positions: Float32Array
+  /** Keel of the decimated mesh (bbox min Z). */
+  minZ: number
+  /** Decimated mesh bbox centre Y — the roll pivot. */
+  centerY: number
+  /** Decimated mesh bbox centre Z — the roll pivot. */
+  centerZ: number
+  targetKg: number
+  kgMm: number
+}
+
 export function compute_gz_curve_geometric(
   solveMesh: MeshLike,
   target_kg: number,
@@ -1342,57 +1413,18 @@ export function compute_gz_curve_geometric(
   const positions = toPositions(solveMesh)
   if (positions.length === 0) throw new Error('compute_gz_curve_geometric: empty mesh')
 
+  // One frame, shared by every angle: the curve's order comes from the
+  // caller's angle list, so a fleet filling an array by index is identical.
   const bounds = computeBounds(positions)
-  const heeled = new Float32Array(positions.length)
-
-  return heelAnglesDeg.map((deg) => {
-    const phi = (deg * Math.PI) / 180
-    if (Math.abs(phi) < 1e-12) {
-      // GZ is identically zero at zero heel, so the arm is not measured here.
-      // The draft and deck freeboard still are: the 0° point is the lower
-      // anchor of the deck-edge immersion interpolation in `solveTrim`, and
-      // without it the first interpolation step has nothing to interpolate
-      // from. One draft solve per curve is the price of that anchor.
-      const r = findDraft0Trim(positions, target_kg, KG, 0)
-      return {
-        heelDeg: deg,
-        GZ: 0,
-        draftMm: r.draftMm,
-        minFreeboardMm: Math.min(r.bowFreeboardMm, r.sternFreeboardMm),
-      }
-    }
-
-    // Heel about the hull's own centre, matching how findDraft0Trim applies
-    // roll internally. Reuse one buffer; each angle overwrites it.
-    heeled.set(positions)
-    applyRollX(heeled, phi, bounds.center.y, bounds.center.z)
-
-    // Sink to the SAME displacement as the parent solve. findDraft0Trim owns
-    // heel, so it is called with heelRad = 0 on an already-heeled mesh.
-    const r = findDraft0Trim(heeled, target_kg, KG, 0)
-
-    // Re-clip for the immersed centroid. findDraft0Trim forces lcb.y onto the
-    // centreline, which is right for reporting LCB but destroys the very
-    // off-centreline offset GZ depends on.
-    const { clipped } = clipBelowPlane(heeled, r.waterlineZ)
-    const yB = computeVolumeAndCentroid(clipped).centroid.y
-
-    // G sits on the centreline, KG above the keel, before heel. Roll it by the
-    // same matrix about the same pivot.
-    const zG = bounds.min.z + KG - bounds.center.z
-    const yG = -zG * Math.sin(phi) + bounds.center.y
-
-    // applyRollX carries +Y toward +Z, so a vertical force at y produces
-    // tau_x = +y·W about +X — the same +tau_x that produced the heel. Restoring
-    // therefore requires tau_x < 0, i.e. GZ = y_G - y_B.
-    const gz = yG - yB
-    return {
-      heelDeg: deg,
-      GZ: Number((Number.isFinite(gz) ? gz : 0).toFixed(1)),
-      draftMm: r.draftMm,
-      minFreeboardMm: Math.min(r.bowFreeboardMm, r.sternFreeboardMm),
-    }
-  })
+  const frame: GzAngleFrame = {
+    positions,
+    minZ: bounds.min.z,
+    centerY: bounds.center.y,
+    centerZ: bounds.center.z,
+    targetKg: target_kg,
+    kgMm: KG,
+  }
+  return heelAnglesDeg.map((deg) => gzPointAt(frame, deg))
 }
 
 /**
@@ -1440,56 +1472,146 @@ export function endTipImmersionHeelDeg(curve: GZPoint[]): number | null {
   return null
 }
 
-/**
- * Trim & LCG/LCB equilibrium solver.
- *
- * For each candidate pitch angle, finds the equilibrium draft for targetKg,
- * computes the resulting Center of Buoyancy (LCB), and identifies the pitch angle
- * that aligns LCB longitudinally with the target LCG (minimizing |LCB_x - LCG_x|).
- *
- * The sweep is not a uniform fine ladder: coarse angles step 5× the fine step
- * (0.5° by default) across ±maxTrimDeg, then fine angles step by trimStepDeg
- * over ±one coarse step around the winner. So a ±3.5° sweep is 15 + 11 = 26
- * solves, not 71 — do not model its cost as a uniform 0.1° sweep.
- */
-export function solveTrim(
-  mesh: MeshLike,
-  target_kg: number,
-  options?: {
-    targetLcgPercentFromBow?: number // e.g. 52% default
-    maxTrimDeg?: number // default 3.5 deg
-    trimStepDeg?: number // default 0.1 deg
-    fixedHeelDeg?: number // default 0 (no heel). + = the -Y side goes down
-    /**
-     * Height of the centre of gravity ABOVE THE KEEL, in mm. Default 280 mm.
-     * This is a height, not an absolute Z — see the note on `KG_MM` below.
-     */
-    kgMm?: number
-    /**
-     * Progress observer for the trim sweep. Called once per candidate angle,
-     * after that angle has been evaluated, with `index` counting 1..`total`
-     * across BOTH sweeps so a progress bar has one continuous scale. `total`
-     * counts ONLY the candidate angles (coarse + fine ladders), not the final
-     * full solve or the GZ curve, which run after the last call.
-     *
-     * It is an observer only: a solve with the callback returns exactly the
-     * same numbers as one without (asserted in tests/verify-solve-extras.ts).
-     *
-     * An exception thrown inside the callback is swallowed, so a broken progress
-     * handler cannot change the answer the solver returns.
-     */
-    onAngle?: (info: {
-      phase: 'coarse' | 'fine'
-      angleDeg: number
-      /** 1-based position across the whole sweep. */
-      index: number
-      total: number
-    }) => void
-  },
-): TrimSolveResult {
-  const positions = toPositions(mesh)
-  if (positions.length === 0) throw new Error('solveTrim: empty mesh')
+// --- the sweep, as pieces -----------------------------------------------------
+//
+// `solveTrim` and the parallel fleet (src/lib/solver-fleet.ts) share these
+// helpers: the ladder generators, the per-angle numerics, the winner fold and
+// the reporting tail all live in this file, so there is ONE implementation of
+// the physics and the parallel path cannot drift from the serial one. The
+// fleet never calls `solveTrim` — it calls these same pieces.
 
+/**
+ * The coarse ladder, accumulated exactly as the loop it was extracted from
+ * walks it: repeated addition of the step, closed with the same `+1e-6` on the
+ * ANGLE. Deriving these angles by index multiplication instead produces
+ * different doubles from the third fine element onward, which would move the
+ * winner and with it every reported number.
+ */
+export function coarseTrimAngles(maxTrimDeg: number, coarseStepDeg: number): number[] {
+  const angles: number[] = []
+  for (let deg = -maxTrimDeg; deg <= maxTrimDeg + 1e-6; deg += coarseStepDeg) angles.push(deg)
+  return angles
+}
+
+/**
+ * The fine ladder: one coarse step either side of the coarse winner, walked at
+ * the fine step with the same closure epsilon as the coarse ladder.
+ */
+export function fineTrimAngles(
+  winnerDeg: number,
+  coarseStepDeg: number,
+  fineStepDeg: number,
+): number[] {
+  const angles: number[] = []
+  const end = winnerDeg + coarseStepDeg
+  for (let deg = winnerDeg - coarseStepDeg; deg <= end + 1e-6; deg += fineStepDeg) {
+    angles.push(deg)
+  }
+  return angles
+}
+
+/** The mesh + scalars one trim-angle job needs (bounds from the DECIMATED mesh). */
+export interface TrimAngleFrame {
+  /** The decimated solve mesh, unpitched. Each job pitches its own copy. */
+  solveMesh: Float32Array
+  targetKg: number
+  /** Heel the solve applies internally (radians). Trim is the job's own angle. */
+  fixedHeelRad: number
+  /** Pivot X of the trim rotation (the target LCG station). */
+  targetLcgX: number
+  /** Pivot Z of the trim rotation: the decimated mesh's bbox centre Z. */
+  pivotZ: number
+  /** The CG's hull-frame Z — the CG travels with the hull under pitch. */
+  cgZ: number
+}
+
+/** One evaluated sweep candidate. */
+export interface TrimCandidate {
+  phase: 'coarse' | 'fine'
+  angleDeg: number
+  /** The angle in radians as the job computed it — never re-derived. */
+  rad: number
+  /** |LCB_x − posed CG x| in the PITCHED frame: the quantity the sweep minimises. */
+  offset: number
+  /** Planes this angle's search consumed (0 when it threw). */
+  planesEvaluated: number
+  /** False when this angle's solve threw: the serial loop swallows those. */
+  ok: boolean
+}
+
+/**
+ * Evaluate one trim angle: pitch a copy of the solve mesh, run the cheap
+ * waterline+LCB search, and measure the residual against the CG's POSED X.
+ *
+ * Throws exactly where the serial loop's try block does, so a caller that
+ * swallows the throw gets the same "this angle failed" answer — a caller that
+ * does not swallow it (an invalid target mass) gets the solver's own throw.
+ *
+ * The posed-CG residual is the frame the water surface is horizontal in; see
+ * the long note at the call site inside `solveTrim` for why the hull-frame X
+ * would be wrong here.
+ */
+export function evaluateTrimAngle(
+  frame: TrimAngleFrame,
+  deg: number,
+  phase: 'coarse' | 'fine',
+): TrimCandidate {
+  const rad = (deg * Math.PI) / 180
+  const pitched = new Float32Array(frame.solveMesh.length)
+  pitched.set(frame.solveMesh)
+  // Trim only. Heel is applied inside the solve, which owns it — rolling here
+  // as well would apply the angle twice.
+  applyPitchY(pitched, rad, frame.targetLcgX, frame.pivotZ)
+  const res = solveDraftLcb(pitched, frame.targetKg, frame.fixedHeelRad)
+  const sinA = Math.sin(rad)
+  const posedCgX = frame.targetLcgX - (frame.cgZ - frame.pivotZ) * sinA
+  return {
+    phase,
+    angleDeg: deg,
+    rad,
+    offset: Math.abs(res.lcb.x - posedCgX),
+    planesEvaluated: res.planesEvaluated,
+    ok: true,
+  }
+}
+
+/**
+ * The winner fold: one pass over the candidates in ladder order, strict `<`,
+ * so the first of two equal residuals wins — the same choice the serial loop's
+ * running `bestOffset` makes. Candidates that threw are skipped.
+ */
+export function pickBestTrimAngle(candidates: readonly TrimCandidate[]): TrimCandidate | null {
+  let best: TrimCandidate | null = null
+  for (const c of candidates) {
+    if (!c.ok) continue
+    if (best === null || c.offset < best.offset) best = c
+  }
+  return best
+}
+
+/** Total planes the sweep consumed. Failed angles contribute nothing. */
+export function sweepPlanesEvaluated(candidates: readonly TrimCandidate[]): number {
+  let total = 0
+  for (const c of candidates) if (c.ok) total += c.planesEvaluated
+  return total
+}
+
+/**
+ * A mesh prepared for solving: the decimated solve mesh plus the original it
+ * came from. Both arrays travel together because different numbers are read
+ * from each — every bound and the pivot come off the decimated mesh (that is
+ * the mesh every plane cut runs on), while the stem tips come off the original
+ * (decimation moves them).
+ */
+export interface PreparedSolveMesh {
+  /** The mesh the solver clips: decimated when that came out usable. */
+  solveMesh: Float32Array
+  /** The mesh as handed in, undecimated. */
+  original: Float32Array
+}
+
+/** Decimate for the solver, falling back to the original on an unusable result. */
+export function prepareSolveMesh(positions: Float32Array): PreparedSolveMesh {
   // Decimate once for the entire trim sweep — keeps solver fast.
   //
   // `decimateMesh` is a QEM edge-collapse (see geometry.ts): it keeps the mesh
@@ -1510,7 +1632,95 @@ export function solveTrim(
         `solving on the original ${(positions.length / 9) | 0} triangles instead.`,
     )
   }
+  return { solveMesh, original: positions }
+}
 
+/** The options `solveTrim` accepts, named so the fleet can forward them verbatim. */
+export interface SolveTrimOptions {
+  targetLcgPercentFromBow?: number // e.g. 52% default
+  maxTrimDeg?: number // default 3.5 deg
+  trimStepDeg?: number // default 0.1 deg
+  fixedHeelDeg?: number // default 0 (no heel). + = the -Y side goes down
+  /**
+   * Height of the centre of gravity ABOVE THE KEEL, in mm. Default 280 mm.
+   * This is a height, not an absolute Z — see the note on `KG_MM` below.
+   */
+  kgMm?: number
+  /**
+   * Progress observer for the trim sweep. Called once per candidate angle,
+   * after that angle has been evaluated, with `index` counting 1..`total`
+   * across BOTH sweeps so a progress bar has one continuous scale. `total`
+   * counts ONLY the candidate angles (coarse + fine ladders), not the final
+   * full solve or the GZ curve, which run after the last call.
+   *
+   * It is an observer only: a solve with the callback returns exactly the
+   * same numbers as one without (asserted in tests/verify-solve-extras.ts).
+   *
+   * An exception thrown inside the callback is swallowed, so a broken progress
+   * handler cannot change the answer the solver returns.
+   */
+  onAngle?: (info: {
+    phase: 'coarse' | 'fine'
+    angleDeg: number
+    /** 1-based position across the whole sweep. */
+    index: number
+    total: number
+  }) => void
+}
+
+/**
+ * Everything the sweep and the tail need, derived ONCE from the mesh and the
+ * request. The serial solve and the fleet both build this and then run the
+ * same pieces against it — that shared context is what makes their results
+ * bit-identical rather than merely close.
+ */
+export interface SolveContext {
+  /** The mesh as handed in, undecimated — the stem tips are read from it. */
+  positions: Float32Array
+  /** The mesh the solver clips: decimated when that came out usable. */
+  solveMesh: Float32Array
+  /** Bounds of the DECIMATED solve mesh. Every clip runs on that mesh. */
+  bounds: BoundingBox
+  bowTipZ: number
+  sternTipZ: number
+  bowX: number
+  sternX: number
+  targetKg: number
+  lcg: Vec3
+  targetLcgX: number
+  kgMm: number
+  maxTrimDeg: number
+  fineStepDeg: number
+  coarseStepDeg: number
+  fixedHeelDeg: number
+  fixedHeelRad: number
+  coarseCount: number
+  fineCount: number
+  angleTotal: number
+  /** The scalar frame one trim-angle job needs. */
+  trimFrame: TrimAngleFrame
+  /** The scalar frame one GZ-curve job needs. */
+  gzFrame: GzAngleFrame
+}
+
+/**
+ * Build the shared context. Throws on the two input guards BEFORE anything
+ * expensive runs, so a fleet that calls this first raises the same single
+ * error the serial solve raises, with no workers spawned and no progress
+ * messages posted.
+ *
+ * The target-mass guard deliberately carries `findDraft0Trim`'s own message:
+ * on the serial path that is the function which throws for this input (every
+ * sweep angle fails, the zero-trim fallback catches it), so the fleet raising
+ * it one step earlier keeps the message — and the fact that exactly one
+ * message arrives — unchanged.
+ */
+export function prepareSolveContext(
+  positions: Float32Array,
+  target_kg: number,
+  options: SolveTrimOptions | undefined,
+): SolveContext {
+  const { solveMesh, original } = prepareSolveMesh(positions)
   const bounds = computeBounds(solveMesh)
   const lengthX = bounds.size.x
   const bowX = bounds.max.x
@@ -1521,10 +1731,10 @@ export function solveTrim(
   let sternTipZ = 0
   let maxX = -Infinity
   let minX = Infinity
-  for (let i = 0; i < positions.length; i += 9) {
+  for (let i = 0; i < original.length; i += 9) {
     for (const vx of [i, i + 3, i + 6]) {
-      const x = positions[vx]
-      const z = positions[vx + 2]
+      const x = original[vx]
+      const z = original[vx + 2]
       if (x > maxX) {
         maxX = x
         bowTipZ = z
@@ -1553,14 +1763,17 @@ export function solveTrim(
   // DEFAULT_KG_MM is the fallback for callers that do not supply one. The UI
   // now exposes KG (App.tsx) and passes it explicitly, so a run's GM always
   // reflects the value the user entered.
-  const KG_MM = options?.kgMm ?? DEFAULT_KG_MM
-  if (!Number.isFinite(KG_MM) || KG_MM <= 0) {
-    throw new Error(`solveTrim: kgMm must be > 0 (got ${KG_MM})`)
+  const kgMm = options?.kgMm ?? DEFAULT_KG_MM
+  if (!Number.isFinite(kgMm) || kgMm <= 0) {
+    throw new Error(`solveTrim: kgMm must be > 0 (got ${kgMm})`)
+  }
+  if (!Number.isFinite(target_kg) || target_kg <= 0) {
+    throw new Error(`findDraft0Trim: target_kg must be > 0 (got ${target_kg})`)
   }
   const lcg: Vec3 = {
     x: targetLcgX,
     y: bounds.center.y,
-    z: bounds.min.z + KG_MM, // KG is a height above the keel
+    z: bounds.min.z + kgMm, // KG is a height above the keel
   }
 
   const maxTrimDeg = options?.maxTrimDeg ?? 3.5
@@ -1568,7 +1781,6 @@ export function solveTrim(
   const coarseStepDeg = fineStepDeg * 5 // 0.5° default
   const fixedHeelDeg = options?.fixedHeelDeg ?? 0
   const fixedHeelRad = (fixedHeelDeg * Math.PI) / 180
-  const onAngle = options?.onAngle
 
   // Sweep size, derived from the same ladder the loops below walk, so the
   // progress observer can report a total that matches the call count exactly.
@@ -1580,93 +1792,93 @@ export function solveTrim(
   // not finish.
   const coarseCount = Math.max(1, Math.floor((2 * maxTrimDeg + 1e-6) / coarseStepDeg) + 1)
   const fineCount = Math.max(1, Math.floor((2 * coarseStepDeg + 1e-6) / fineStepDeg) + 1)
-  const angleTotal = coarseCount + fineCount
-  let angleIndex = 0
 
-  let bestAngleDeg = 0
-  let bestOffset = Infinity
+  return {
+    positions: original,
+    solveMesh,
+    bounds,
+    bowTipZ,
+    sternTipZ,
+    bowX,
+    sternX,
+    targetKg: target_kg,
+    lcg,
+    targetLcgX,
+    kgMm,
+    maxTrimDeg,
+    fineStepDeg,
+    coarseStepDeg,
+    fixedHeelDeg,
+    fixedHeelRad,
+    coarseCount,
+    fineCount,
+    angleTotal: coarseCount + fineCount,
+    trimFrame: {
+      solveMesh,
+      targetKg: target_kg,
+      fixedHeelRad,
+      targetLcgX,
+      pivotZ: bounds.center.z,
+      cgZ: lcg.z,
+    },
+    gzFrame: {
+      positions: solveMesh,
+      minZ: bounds.min.z,
+      centerY: bounds.center.y,
+      centerZ: bounds.center.z,
+      targetKg: target_kg,
+      kgMm,
+    },
+  }
+}
+
+/**
+ * The shared tail: the full solve on the winning angle, the zero-trim
+ * fallback, the hull-frame reporting and the result object.
+ *
+ * It takes the sweep's ACTUAL outcomes — the candidate list in ladder order
+ * and the folded winner — rather than re-deriving them, because two of them
+ * cannot be recovered from the final solve: `lcbLcgOffsetMm` is the
+ * posed-frame residual the sweep closed on (1.68 mm on the test hull; the
+ * hull-frame offset measures 10.4 mm), and `planesEvaluated` is the sweep's
+ * plane sum, not the final solve's. A fleet result and a serial result built
+ * from the same outcomes are therefore the same object.
+ *
+ * The only field written locally is the fallback's zero-trim correction, which
+ * is applied to the locals below and never to the caller's candidate list.
+ */
+export function finishSolve(
+  ctx: SolveContext,
+  candidates: readonly TrimCandidate[],
+  winner: TrimCandidate | null,
+  gzCurve: GZPoint[],
+): TrimSolveResult {
+  const { bounds, solveMesh } = ctx
+  const targetKg = ctx.targetKg
+  const KG_MM = ctx.kgMm
+  const fixedHeelRad = ctx.fixedHeelRad
+  const targetLcgX = ctx.targetLcgX
+
+  // The sweep's own outcome, carried in.
+  let bestAngleDeg = winner ? winner.angleDeg : 0
+  let bestOffset = winner ? winner.offset : Infinity
+  const bestRad = winner ? winner.rad : 0
+  const hasBest = winner !== null
+  const totalPlanes = sweepPlanesEvaluated(candidates)
+
   let bestResult: Draft0TrimResult | null = null
-  let totalPlanes = 0
-  // The winning angle is stored as positions + rotation so the full solve can
-  // run once on it after the cheap search has finished.
-  let bestPitchedPositions: Float32Array | null = null
-  let bestRad = 0
-  let hasBest = false
-
-  // Working copy of positions to avoid mutating source mesh during pitch sweeps
-  const workingPositions = new Float32Array(solveMesh.length)
-
-  // Search the trim angle with the cheap waterline+LCB solve. Only the winning
-  // angle is re-solved in full afterwards, so Cb/Cp/Cm/KB/BM/GM/GZ and the
-  // freeboards are derived once rather than ~26 times. The reported numbers
-  // still come from findDraft0Trim, so this cannot alter the output —
-  // verified bit-identical by tests/verify-trim-search.ts.
-  const searchAngle = (deg: number, phase: 'coarse' | 'fine'): void => {
-    const rad = (deg * Math.PI) / 180
-    workingPositions.set(solveMesh)
-    // Trim only. Heel is applied inside the solve, which owns it —
-    // rolling here as well would apply the angle twice.
-    applyPitchY(workingPositions, rad, targetLcgX, bounds.center.z)
-
-    try {
-      const res = solveDraftLcb(workingPositions, target_kg, fixedHeelRad)
-      totalPlanes += res.planesEvaluated
-
-      const sinA = Math.sin(rad)
-      // Equilibrium is a property of the POSE, not of the hull frame. Buoyancy
-      // acts vertically through the centre of buoyancy and weight vertically
-      // through the centre of gravity, so those two must share an X in the
-      // posed frame — the frame the water surface is horizontal in.
-      //
-      // The CG travels with the hull. This mesh is pitched about
-      // (targetLcgX, bounds.center.z), so at trim the CG's posed X is
-      //     px - (cgZ - pz) * sin(trim)
-      // — it sits cgZ - pz above the pivot and pitching swings it fore/aft by
-      // exactly that lever. Matching the LCB against the CG's HULL-frame X
-      // instead (which is what rotating both back through the pivot amounts
-      // to) drops that term: on the test hull at 75 kg it is 7.4 mm at the
-      // +3.60 deg equilibrium (7.2 mm at the pre-fix +3.50 deg one), where the
-      // dropped term biased the reported trim by 0.12 deg and left 8.6 mm of
-      // real longitudinal moment reported as a 3.1 mm sweep residual.
-      const posedCgX = targetLcgX - (lcg.z - bounds.center.z) * sinA
-      const offset = Math.abs(res.lcb.x - posedCgX)
-      if (offset < bestOffset) {
-        bestOffset = offset
-        bestAngleDeg = deg
-        // Remember where the winner is; the full result is computed below.
-        bestPitchedPositions = new Float32Array(workingPositions)
-        bestRad = rad
-        hasBest = true
-      }
-    } catch {
-      // Continue if one extreme angle fails to bracket
-    }
-    // Outside the try: a failed angle still consumed a slot of the sweep, so
-    // the index must advance either way.
-    angleIndex++
-    try {
-      onAngle?.({ phase, angleDeg: deg, index: angleIndex, total: angleTotal })
-    } catch {
-      // A broken progress handler must not be able to change the answer.
-    }
-  }
-
-  // --- Coarse sweep: 0.5° steps to find the neighborhood ---
-  for (let deg = -maxTrimDeg; deg <= maxTrimDeg + 1e-6; deg += coarseStepDeg) {
-    searchAngle(deg, 'coarse')
-  }
-
-  // --- Fine sweep: ±0.5° around best at 0.1° steps ---
-  const fineStart = bestAngleDeg - coarseStepDeg
-  const fineEnd = bestAngleDeg + coarseStepDeg
-  for (let deg = fineStart; deg <= fineEnd + 1e-6; deg += fineStepDeg) {
-    searchAngle(deg, 'fine')
-  }
 
   // One full solve on the winning angle: this is the result the user sees.
-  if (hasBest && bestPitchedPositions) {
+  if (hasBest) {
+    // Re-pitch the winner here rather than shipping its positions back from a
+    // worker: applyPitchY is a pure function of (buffer, rad, pivotX, pivotZ)
+    // applied to the same decimated mesh with the same pivot, so this copy is
+    // bit-identical to the one the sweep job made.
+    const pitched = new Float32Array(solveMesh.length)
+    pitched.set(solveMesh)
+    applyPitchY(pitched, bestRad, targetLcgX, bounds.center.z)
     try {
-      const full = findDraft0Trim(bestPitchedPositions, target_kg, KG_MM, fixedHeelRad)
+      const full = findDraft0Trim(pitched, targetKg, KG_MM, fixedHeelRad)
       const rx = full.lcb.x - targetLcgX
       const rz = full.lcb.z - bounds.center.z
       // The waterplane centroid comes out of the clip in the PITCHED frame, the
@@ -1691,7 +1903,7 @@ export function solveTrim(
   }
 
   if (!bestResult) {
-    const fallback = findDraft0Trim(solveMesh, target_kg, KG_MM, fixedHeelRad)
+    const fallback = findDraft0Trim(solveMesh, targetKg, KG_MM, fixedHeelRad)
     bestResult = {
       ...fallback,
       lcb: { ...fallback.lcb, y: bounds.center.y }, // Force centerline
@@ -1705,11 +1917,17 @@ export function solveTrim(
       BM: fallback.BM,
       KM: fallback.KM,
       GM: fallback.GM,
-      heelDeg: fixedHeelDeg,
+      heelDeg: ctx.fixedHeelDeg,
     }
     bestAngleDeg = 0
     // Zero trim: sin(0) = 0, so the posed CG X collapses onto the hull-frame
     // one and this is the same residual the sweep measures.
+    //
+    // NOTE `bestRad` is deliberately NOT reset here. When a winner existed but
+    // its full solve threw, the hull-frame reporting below still reads the
+    // winner's rotation — that is what the serial path has always done, and it
+    // is the behaviour the reporting block documents, so it is preserved
+    // rather than "fixed" here.
     bestOffset = Math.abs(bestResult.lcb.x - targetLcgX)
   }
 
@@ -1721,7 +1939,6 @@ export function solveTrim(
   // one must be level), which measured ~0.7 s of a ~10 s solve. It is the part
   // of the solve a worker/progress-bar task should absorb, not something to
   // shave off by reusing a wrong-basis anchor.
-  const gzCurve = compute_gz_curve_geometric(solveMesh, target_kg, KG_MM)
 
   // --- Report in the hull's own frame ---------------------------------------
   // The solve above ran on a copy of the hull pitched by bestRad about
@@ -1746,7 +1963,7 @@ export function solveTrim(
   // rides along correctly. LCB and LCF above are already rotated back into the
   // hull frame; the waterplane needs the same inverse, evaluated at the station
   // it is reported from:
-  //     z' = (z - pz) * c + (x - px) * s + pz  =>  z = pz + (W - pz - (x - px) * s) / c
+  //     z' = (z - pz) * c + (z - px) * s + pz  =>  z = pz + (W - pz - (x - px) * s) / c
   const sinT = Math.sin(bestRad)
   const cosT = Math.cos(bestRad)
   const hullWaterlineAt = (stationX: number): number =>
@@ -1772,9 +1989,9 @@ export function solveTrim(
     waterlineZ,
     displacedVolumeMm3: bestResult.displacedVolumeMm3,
     displacementKg: bestResult.displacementKg,
-    targetKg: target_kg,
+    targetKg,
     lcb: bestResult.lcb,
-    lcg,
+    lcg: ctx.lcg,
     pivot: { x: targetLcgX, y: bounds.center.y, z: bounds.center.z },
     lcbLcgOffsetMm: bestOffset,
     waterplaneAreaMm2: bestResult.waterplaneAreaMm2,
@@ -1790,10 +2007,10 @@ export function solveTrim(
     BM: bestResult.BM,
     KM: bestResult.KM,
     GM: bestResult.GM,
-    bowFreeboardMm: Number((bowTipZ - hullWaterlineAt(bowX)).toFixed(1)),
-    sternFreeboardMm: Number((sternTipZ - hullWaterlineAt(sternX)).toFixed(1)),
+    bowFreeboardMm: Number((ctx.bowTipZ - hullWaterlineAt(ctx.bowX)).toFixed(1)),
+    sternFreeboardMm: Number((ctx.sternTipZ - hullWaterlineAt(ctx.sternX)).toFixed(1)),
     gzCurve,
-    heelDeg: fixedHeelDeg,
+    heelDeg: ctx.fixedHeelDeg,
     kgMm: KG_MM,
     waterplaneLoopCount: bestResult.waterplaneLoopCount,
     Cwp: bestResult.Cwp,
@@ -1803,4 +2020,84 @@ export function solveTrim(
     tpcTonnesPerCm: bestResult.tpcTonnesPerCm,
     endTipImmersionDeg: endTipImmersionHeelDeg(gzCurve),
   }
+}
+
+/**
+ * Trim & LCG/LCB equilibrium solver.
+ *
+ * For each candidate pitch angle, finds the equilibrium draft for targetKg,
+ * computes the resulting Center of Buoyancy (LCB), and identifies the pitch angle
+ * that aligns LCB longitudinally with the target LCG (minimizing |LCB_x - LCG_x|).
+ *
+ * The sweep is not a uniform fine ladder: coarse angles step 5× the fine step
+ * (0.5° by default) across ±maxTrimDeg, then fine angles step by trimStepDeg
+ * over ±one coarse step around the winner. So a ±3.5° sweep is 15 + 11 = 26
+ * solves, not 71 — do not model its cost as a uniform 0.1° sweep.
+ *
+ * This function is a composition of the pieces this file exports — context,
+ * ladder, fold, tail — and the parallel fleet (src/lib/solver-fleet.ts) calls
+ * those same pieces rather than reimplementing them. The fleet can therefore
+ * return this function's result exactly, not a close approximation.
+ */
+export function solveTrim(
+  mesh: MeshLike,
+  target_kg: number,
+  options?: SolveTrimOptions,
+): TrimSolveResult {
+  const positions = toPositions(mesh)
+  if (positions.length === 0) throw new Error('solveTrim: empty mesh')
+
+  // Everything below is shared with the parallel fleet (src/lib/solver-fleet.ts):
+  // one context, one ladder, one winner fold, one tail. The only difference
+  // between this walk and the fleet's is WHO evaluates the angles and in WHAT
+  // ORDER — never the arithmetic, which is why their results are bit-identical
+  // rather than merely close.
+  const ctx = prepareSolveContext(positions, target_kg, options)
+  const onAngle = options?.onAngle
+  const candidates: TrimCandidate[] = []
+  let angleIndex = 0
+
+  const searchAngle = (deg: number, phase: 'coarse' | 'fine'): void => {
+    try {
+      candidates.push(evaluateTrimAngle(ctx.trimFrame, deg, phase))
+    } catch {
+      // Continue if one extreme angle fails to bracket.
+    }
+    // Outside the try: a failed angle still consumed a slot of the sweep, so
+    // the index must advance either way.
+    angleIndex++
+    try {
+      onAngle?.({ phase, angleDeg: deg, index: angleIndex, total: ctx.angleTotal })
+    } catch {
+      // A broken progress handler must not be able to change the answer.
+    }
+  }
+
+  // --- Coarse sweep: coarseStepDeg steps to find the neighborhood ---
+  for (const deg of coarseTrimAngles(ctx.maxTrimDeg, ctx.coarseStepDeg)) {
+    searchAngle(deg, 'coarse')
+  }
+
+  // --- Fine sweep: ±one coarse step around the COARSE winner, at the fine step.
+  //
+  // The coarse block is folded on its own first, exactly as the running
+  // `bestAngleDeg` was at this point in the loop this replaced: when no coarse
+  // angle succeeded the centre stays 0 and the fine sweep still runs.
+  const coarseWinner = pickBestTrimAngle(candidates)
+  const fineCentre = coarseWinner ? coarseWinner.angleDeg : 0
+  for (const deg of fineTrimAngles(fineCentre, ctx.coarseStepDeg, ctx.fineStepDeg)) {
+    searchAngle(deg, 'fine')
+  }
+
+  // One fold over the whole ladder — coarse block first, then fine, in the
+  // order the walk evaluated them — so the same candidate the serial loop
+  // picked wins here. Strict `<` means the first of equal residuals wins.
+  const winner = pickBestTrimAngle(candidates)
+
+  // The GZ curve runs on the unpitched solve mesh and does not depend on the
+  // winner, so the fleet computes it as a concurrent batch of its own; here it
+  // is one call on the same mesh with the same frame.
+  const gzCurve = compute_gz_curve_geometric(ctx.solveMesh, target_kg, ctx.kgMm)
+
+  return finishSolve(ctx, candidates, winner, gzCurve)
 }

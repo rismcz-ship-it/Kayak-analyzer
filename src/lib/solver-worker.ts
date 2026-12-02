@@ -13,7 +13,7 @@
 // check catches cheaply. The wiring at the bottom is the browser half.
 
 import type { TrimSolveResult } from './hydrostatics'
-import { solveTrim } from './hydrostatics'
+import { solveInFleet } from './solver-fleet'
 
 export type SolveRequest = {
   positions: Float32Array
@@ -40,30 +40,19 @@ export type ProgressMessage = {
 export type WorkerMessage = ProgressMessage | SolveResponse
 
 /** Node-testable core: run one request, posting progress + the final response. */
-export function handleSolveRequest(req: SolveRequest, post: (msg: WorkerMessage) => void): void {
+export async function handleSolveRequest(
+  req: SolveRequest,
+  post: (msg: WorkerMessage) => void,
+): Promise<void> {
   try {
-    // Solved in place, on the transferred buffer. solveTrim copies the mesh
-    // itself before it pitches scratch over it (hydrostatics.ts, the
-    // workingPositions beside the cheap sweep), so the request's own array is
-    // never rewritten — check #1 in verify-worker-protocol.ts asserts exactly
-    // that, and it is the guard: if the solver ever starts writing in place,
-    // this suite fails and the fix is a copy here.
-    const result = solveTrim(req.positions, req.targetKg, {
-      targetLcgPercentFromBow: req.targetLcgPercentFromBow,
-      kgMm: req.kgMm,
-      fixedHeelDeg: req.fixedHeelDeg,
-      maxTrimDeg: req.maxTrimDeg,
-      trimStepDeg: req.trimStepDeg,
-      onAngle: (info) => {
-        post({
-          type: 'angle',
-          index: info.index,
-          total: info.total,
-          angleDeg: info.angleDeg,
-          phase: info.phase,
-        })
-      },
-    })
+    // The fleet tries the parallel path first and falls back to today's serial
+    // `solveTrim` when it cannot. Either way the request is solved in place on
+    // the transferred buffer — the solver copies the mesh itself before it
+    // pitches scratch over it, so the request's own array is never rewritten
+    // (check #1 in verify-worker-protocol.ts asserts exactly that, and it is
+    // the guard: if the solver ever starts writing in place, that suite fails
+    // and the fix is a copy here).
+    const result = await solveInFleet(req, post)
     post({ type: 'result', ok: true, result })
   } catch (err) {
     // Every throw becomes a message. A promise that never settles is the one
@@ -93,5 +82,9 @@ const ctx = globalThis as unknown as {
   importScripts?: unknown
 }
 if (typeof ctx.importScripts === 'function' && !ctx.onmessage) {
-  ctx.onmessage = (e) => handleSolveRequest(e.data, ctx.postMessage)
+  ctx.onmessage = (e) => {
+    // `handleSolveRequest` never rejects — it turns a failed solve into the
+    // one error message the protocol defines — so this promise needs no catch.
+    void handleSolveRequest(e.data, ctx.postMessage)
+  }
 }
