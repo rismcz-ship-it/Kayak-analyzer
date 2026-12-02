@@ -19,9 +19,15 @@ import {
   type ScaleAdvice,
   scaleAdviceFor,
 } from '../lib/geometry'
+import { isDesktop, pickStl, readStlBytes } from '../lib/host'
 import { SECURE_CONTEXT_ERROR, sha256Hex } from '../lib/model-hash'
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024 // 25 MB cap, in-memory only
+
+/** One phrasing for the cap, so the dialog path and the parse path agree. */
+function tooLarge(name: string, sizeBytes: number): string {
+  return `${name} is ${(sizeBytes / 1024 / 1024).toFixed(1)} MB — limit is 25 MB`
+}
 
 /**
  * Unique per loaded mesh. `Date.now()` collides for two loads in the same
@@ -193,20 +199,29 @@ export default function Upload({
     onStatus({ busy, error })
   }, [busy, error, onStatus])
 
-  const handleFile = useCallback(
-    async (file: File) => {
-      if (!file.name.toLowerCase().endsWith('.stl')) {
-        setError(`${file.name} is not an .stl file`)
+  /**
+   * The parse pipeline, taking BYTES.
+   *
+   * One path for both ways a file arrives: a browser tab's drop or `<input
+   * type="file">` (below), and the desktop's native dialog plus the shell's
+   * `read_stl_bytes`. Both hand it the same three facts — name, byte length,
+   * bytes — so the hash, the orientation and the stats cannot behave
+   * differently on the two shells, and there is only one copy of the parsing
+   * to keep correct.
+   */
+  const handleStl = useCallback(
+    async (name: string, sizeBytes: number, buffer: ArrayBuffer) => {
+      if (!name.toLowerCase().endsWith('.stl')) {
+        setError(`${name} is not an .stl file`)
         return
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        setError(`${file.name} is ${(file.size / 1024 / 1024).toFixed(1)} MB — limit is 25 MB`)
+      if (sizeBytes > MAX_UPLOAD_BYTES) {
+        setError(tooLarge(name, sizeBytes))
         return
       }
       setError(null)
       setBusy(true)
       try {
-        const buffer = await file.arrayBuffer()
         // Identity of the RAW bytes, before any pipeline step can rewrite
         // them. Best-effort: a page that cannot hash still loads its mesh -
         // the viewer, the solve and the form do not read the hash - and
@@ -245,8 +260,8 @@ export default function Upload({
         const fullNote = `${orientNote} · centered by (${(-preCenter.x).toFixed(1)}, ${(-preCenter.y).toFixed(1)}, ${(-preCenter.z).toFixed(1)}) ${unit}`
         onLoaded({
           id: nextMeshId++,
-          fileName: file.name,
-          sizeBytes: file.size,
+          fileName: name,
+          sizeBytes,
           geometry,
           stats,
           scaleAdvice,
@@ -257,14 +272,32 @@ export default function Upload({
         const message = err instanceof Error ? err.message : 'unknown error'
         // A secure-context refusal is about the page, not this file: "Could not
         // parse" would send the user hunting a corrupt STL that parses fine.
-        setError(
-          message === SECURE_CONTEXT_ERROR ? message : `Could not parse ${file.name}: ${message}`,
-        )
+        setError(message === SECURE_CONTEXT_ERROR ? message : `Could not parse ${name}: ${message}`)
       } finally {
         setBusy(false)
       }
     },
     [onLoaded],
+  )
+
+  /**
+   * The browser tab's own entry: read the chosen file's bytes, then hand them to
+   * the one pipeline. Reading the bytes is the only step that differs between
+   * the shells, so it lives here rather than in `handleStl`.
+   */
+  const handleFile = useCallback(
+    async (file: File) => {
+      try {
+        await handleStl(file.name, file.size, await file.arrayBuffer())
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'unknown error'
+        setError(
+          message === SECURE_CONTEXT_ERROR ? message : `Could not parse ${file.name}: ${message}`,
+        )
+        setBusy(false)
+      }
+    },
+    [handleStl],
   )
 
   const onDragOver = (e: DragEvent) => {
@@ -282,12 +315,47 @@ export default function Upload({
     if (file) void handleFile(file)
   }
 
-  // Stable: the imperative handle and the button share it, and a handle that
-  // rebuilt its callback on every render would be a new handle every render.
-  const openPicker = useCallback(() => inputRef.current?.click(), [])
+  /**
+   * The one picker entry point, shared by the button, the drop zone's click and
+   * the imperative handle (Compare's "Replace STL").
+   *
+   * Inside the Tauri shell it opens the OS file dialog and reads the picked
+   * file through the shell (`src/lib/host.ts`); in a browser tab it clicks the
+   * hidden `<input type="file">` below, which is how the app has always opened
+   * a file. A cancelled dialog is not an error: nothing happens, exactly as a
+   * cancelled file input never did.
+   */
+  const openPicker = useCallback(async () => {
+    if (!isDesktop()) {
+      inputRef.current?.click()
+      return
+    }
+    let name = 'the picked file'
+    try {
+      const pick = await pickStl()
+      if (pick === null) return
+      name = pick.name
+      // The cap is tested BEFORE the bytes are read, so a 200 MB file in the
+      // dialog is refused without being pulled across the bridge first.
+      if (pick.sizeBytes > MAX_UPLOAD_BYTES) {
+        setError(tooLarge(pick.name, pick.sizeBytes))
+        return
+      }
+      const bytes = await readStlBytes(pick.path)
+      // The size the pipeline records is the length of the buffer actually
+      // parsed, not the `stl_meta` stat taken before the read: the two are
+      // separate calls, and a file that changed in between must not be
+      // described by a number no longer true of the bytes it handed over.
+      await handleStl(pick.name, bytes.byteLength, bytes)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'unknown error'
+      setError(message === SECURE_CONTEXT_ERROR ? message : `Could not parse ${name}: ${message}`)
+      setBusy(false)
+    }
+  }, [handleStl])
 
-  // The handle only opens the picker; the parse pipeline stays in the change
-  // event, so both entry points behave identically.
+  // The handle only opens the picker; the parse pipeline is shared by both
+  // entry points, so neither can behave differently from the other.
   useImperativeHandle(ref, () => ({ open: openPicker }), [openPicker])
 
   return (

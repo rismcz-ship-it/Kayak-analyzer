@@ -1,7 +1,7 @@
 # Tauri v2 port — decision brief
 
-Status: **decided, not started.** Written 2026-12-01. Owner: Richard (product decisions), agent (implementation).
-Plan go-ahead from Richard 2026-12-01.
+Status: **implemented and verified in the real Tauri shell** (2026-12-02). Written 2026-12-01.
+Owner: Richard (product decisions), agent (implementation). Plan go-ahead from Richard 2026-12-01.
 
 ## The decision
 
@@ -10,13 +10,18 @@ webview UI.
 
 - The frontend (~8,600 lines of React 19 / TypeScript / Three.js / Recharts) is
   **unchanged**.
-- The solver, `src/lib/**`, and all 23 assertion suites are **unchanged**. The frozen
+- The solver, `src/lib/**`, and all 25 assertion suites are **unchanged** (plus one new:
+  `tests/verify-host.ts`, the seam's own suite). The frozen
   spec (`verify-orientation.ts`, the published baseline 2714.4 × 613.1 × 325.1 mm,
   trim +3.60°, LCB–LCG 1.68 mm) is **not re-pinned**.
-- Only three things change: the shell (`src-tauri/`, ~150 lines of Rust), the file input
-  (`Upload.tsx`), and settings storage (`localStorage` → a JSON file on disk).
-- New runtime dependencies, named per AGENTS.md rule 5: `@tauri-apps/api`,
-  `@tauri-apps/cli`. Rust crates: `tauri`, `serde`, `tauri-plugin-store`, `notify`.
+- Only four things change: the shell (`src-tauri/`, ~150 lines of Rust), the file input
+  (`Upload.tsx`), settings storage (`localStorage` → a JSON file on disk), and the one new
+  seam module `src/lib/host.ts` that the other two talk through.
+- New runtime dependencies, named per AGENTS.md rule 5: npm `@tauri-apps/api`,
+  `@tauri-apps/plugin-dialog` + dev `@tauri-apps/cli`. Rust crates: `tauri`, `serde`,
+  `tauri-plugin-dialog`. **`tauri-plugin-store` was dropped** — two `std::fs` commands
+  (`read_settings` / `write_settings`) hold the whole blob, so a store plugin would only
+  re-implement them. **`notify` is out of scope this pass** (no folder watch).
 
 ## What was rejected, and why
 
@@ -70,8 +75,34 @@ CPU-bound in `solveTrim` and needs its own fix.
 5. **`Upload.tsx` is the file the whole complaint is about** — the `<input type="file">`
    becomes a native dialog plus a list, and `UploadHandle.open` (Compare's "Replace STL")
    has to work against whatever seam replaces it.
+6. **Screen automation is DPI-virtualised unless you fix it first.** A PowerShell
+   automation script that does not call `SetProcessDpiAwarenessContext(-4)` reads the
+   screen through `GetSystemMetrics` as 1536×864 while the real one is 1920×1080 at 125%
+   scaling, and `SendInput`'s absolute normalisation expects *physical* pixels — so every
+   click lands at 0.8× the intended point and appears to "miss". DPI awareness must be the
+   FIRST call in any click script; only then are screen coordinates comparable.
 
-## Toolchain state on Richard's machine (as of 2026-12-01)
+## What is verified (2026-12-02, Richard's machine, real shell)
+
+| acceptance item | evidence |
+| --- | --- |
+| Rust toolchain | `cargo check` passes (rustc 1.100.1, MSVC link works despite Git-for-Windows `link.exe` first on PATH) |
+| App boots | real Tauri window titled `Kayak Analyzer`, full UI rendered, no crash overlay |
+| Native dialog | "Browse files" opens a real Windows picker titled **"Open a kayak STL"** with the **`STL (*.stl)`** filter set — `@tauri-apps/plugin-dialog` + `dialog:default` capability work |
+| End-to-end solve | `tests/test-kayak.stl` picked from the native dialog → bounds 2,714.4 × 613.1 × 325.1 mm, watertight → Draft 127.9 mm, **Trim +3.6° bow up**, **Bow freeboard 222.2 mm**, **Stern freeboard 22.3 mm**, GM 106.9 mm, GZ_max 23.8 mm at 20°, AVS ≈ 40.7° — the baseline reproduced exactly |
+| Disk storage | `%APPDATA%\com.kayak.analyzer\settings.json` (2251 bytes) holds `kayak-analyzer.compare.v1` = one real record, with `modelHash` `849e5a02…ced0626`, `trimDeg 3.6`, `bowFreeboardMm 222.2`, `planesEvaluated 991`, `converged true` |
+| `crypto.subtle` under the live origin | Node `crypto` independently confirms `sha256(tests/test-kayak.stl)` = `849e5a02…ced0626` — `useHttpsScheme: true` did its job, so the Compare roster is not silently refusing records |
+| Compare tab | rail "Compare" renders both slots and the empty state |
+| Unit tests | all 25 assertion suites chained by `npm test` |
+| Packaged build | `npm run build` exits 0; `dist/assets/fleet-worker-CiZFAytU.js` is emitted **self-contained** (no import/export statements) and both spawn sites (`solver-fleet.ts`, `solver-client.ts`) stay literal |
+| The web build still works | `isDesktop()` is false in a tab; the same `npm run dev` + `npm run build` are the browser ones |
+
+STL bytes cross the bridge as `tauri::ipc::Response` (an `ArrayBuffer`), not as a serde
+`Vec<u8>` — a JSON array of numbers would be several times the size of the file. The 25 MB
+cap is enforced in the frontend from `stl_meta`'s `size_bytes`, with a mirror check in
+`read_stl_bytes` as the last line of defence only.
+
+## Toolchain state on Richard's machine (as of 2026-12-02)
 
 | prerequisite | status |
 | --- | --- |
@@ -79,29 +110,23 @@ CPU-bound in `solveTrim` and needs its own fix.
 | Node 22.22.3 / npm 10.9.8 | ✅ |
 | Rust 1.100.1 (rustup, `x86_64-pc-windows-msvc`) | ✅ installed via winget |
 | Windows 11 SDK 10.0.26100.0 | ✅ added to VS 18 Community |
-| MSVC C++ build tools (`cl.exe` / `link.exe`) | ❌ installing — component `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` |
-| Git-for-Windows `link.exe` | ⚠️ first on PATH — shadows MSVC's; the build may need the MSVC bin dir prepended |
+| MSVC C++ build tools (`cl.exe` / `link.exe`) | ✅ installed — the component landed and `cargo check` + `npm run build` both link |
+| Git-for-Windows `link.exe` | ⚠️ first on PATH — shadows MSVC's, but `cargo` still finds the right one; re-check if a link error ever appears |
 
-VS 18 Community is a minimal 38-package install (no C++ workload). Hello-world `rustc`
-build fails until the MSVC component lands, then must be re-verified.
+VS 18 Community is a minimal 38-package install (no C++ workload); the C++ component was
+added to it and is verified by a passing `cargo check`.
 
 ## Open questions
 
-1. **Sequencing** — solver-first (recommended) / port-first / both. The two don't overlap
-   in files. Not yet answered. The solver work needs no toolchain, so it can start while
-   Rust finishes installing.
-2. **Will anyone but Richard run this app?** Gates packaging and signing, not the
-   architecture.
+1. **Will anyone but Richard run this app?** Gates packaging and signing, not the
+   architecture. Unanswered.
 
 ## Next steps
 
-1. Finish the MSVC install, verify `rustc` hello-world, restart OpenCode so `cargo` is on
-   PATH.
-2. Scaffold `src-tauri/` (`tauri.conf.json` with `useHttpsScheme: true`, `main.rs` ~5
-   commands, capabilities, `Cargo.toml`).
-3. Move file access behind one seam so the shell is swappable, then swap `Upload.tsx`
-   and `App.tsx` storage.
-4. Build and run all 23 suites **on Richard's machine**, and specifically re-check
-   `sha256Hex` and the Compare roster under the real origin.
-5. Only then decide on the folder watcher and save-to-disk (`references/` schemas still
-   have no producer — that export was removed 2026-11-26).
+1. **Ask the distribution question above before anything is packaged, signed or
+   uploaded.** Nothing in this repo installs itself yet.
+2. The folder watcher (`notify`) and a save-to-disk export (`references/` schemas still
+   have no producer — that export was removed 2026-11-26) are both deliberately **not**
+   built. Revisit them only if the workflow needs them.
+3. The real speed problem is still `solveTrim` (8.98 s, 94.6% of a load). The port did not
+   move that number and was never meant to.

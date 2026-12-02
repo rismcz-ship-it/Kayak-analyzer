@@ -7,6 +7,7 @@ import ResultsPanel from './components/ResultsPanel'
 import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
 import {
   addRosterRecord,
+  COMPARE_STORAGE_KEY,
   canonicalRecord,
   deleteRecord,
   type RunRecord,
@@ -16,6 +17,7 @@ import {
   writeRoster,
 } from './lib/compare'
 import { fmt } from './lib/format'
+import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import {
   encodeStoredInputs,
@@ -31,19 +33,43 @@ function positionsOf(mesh: LoadedMesh): Float32Array {
   return mesh.geometry.getAttribute('position').array as Float32Array
 }
 
-export default function App() {
+export interface AppShellProps {
+  /** The host's settings store: a JSON file on disk in the desktop app, `localStorage` in a tab. */
+  store: SettingsStore
+  /**
+   * The DESKTOP settings write's refusal, reported by the store after the fact
+   * (one file, one IPC, so it cannot come back through a try/catch). Separate
+   * from `rosterError` because the two are raised by different writes at
+   * different times: the roster effect clears ITS OWN banner on every
+   * successful roster write, and one state for both meant it wiped this one
+   * almost as soon as it appeared.
+   */
+  settingsError: string | null
+  /** The roster write's refusal, classified here from the synchronous throw. */
+  rosterError: string | null
+  onRosterError: (message: string | null) => void
+}
+
+/**
+ * The shell, ALREADY hydrated.
+ *
+ * Everything below reads and writes settings through `store.read` / `store.write`
+ * instead of the `localStorage` global. That is the whole of the storage port:
+ * the keys, their validation and both persistence rules stay where their suites
+ * already reach them (`lib/inputs.ts`, `lib/compare.ts`), so no behaviour here
+ * depends on which shell is running except WHERE the strings end up.
+ */
+export function AppShell({ store, settingsError, rosterError, onRosterError }: AppShellProps) {
   const [mesh, setMesh] = useState<LoadedMesh | null>(null)
   const [trimResult, setTrimResult] = useState<TrimSolveResult | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
   const [isCalculating, setIsCalculating] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   // Raw strings: what the user typed is state, the numbers are derived from
-  // it. That is what stops an empty field becoming 0. The reader is built here,
-  // not inside the module, so a browser whose storage throws on ACCESS still
-  // throws inside the module's own try/catch and the boot survives.
-  const [inputs, setInputs] = useState<InputFields>(() =>
-    readStoredInputs((key) => localStorage.getItem(key)),
-  )
+  // it. That is what stops an empty field becoming 0. The reader is injected,
+  // not read off a global, so a storage that throws on ACCESS still throws
+  // inside the module's own try/catch and the boot survives.
+  const [inputs, setInputs] = useState<InputFields>(() => readStoredInputs(store.read))
   const parsedInputs = parseInputs(inputs)
   const weightKg = parsedInputs.weightKg
   const lcgPercent = parsedInputs.lcgPercent
@@ -51,11 +77,17 @@ export default function App() {
   const inputError = parsedInputs.inputError
 
   // Persist the valid values whenever they change. An incomplete form keeps
-  // the last good set rather than writing the empty one. Storage can throw
-  // (private mode, quota) and the app works identically without it, so the
-  // failure is swallowed here and nowhere else. What gets written — including
-  // the applied heel rather than the slider's leftover — is `encodeStoredInputs`
-  // in `lib/inputs.ts`, where `verify-inputs.ts` can reach it.
+  // the last good set rather than writing the empty one. What gets written -
+  // including the applied heel rather than the slider's leftover - is
+  // `encodeStoredInputs` in `lib/inputs.ts`, where `verify-inputs.ts` can reach
+  // it.
+  //
+  // No try/catch, and the returned promise is dropped: the store's write is
+  // queueing a bag write, so it cannot throw synchronously in either world, and
+  // this key has no banner of its own. A browser tab whose storage is full
+  // loses the note silently here exactly as it did before the port; the
+  // DESKTOP write's refusal is the one that must speak, and the store reports
+  // it to `App` through its own `onFailure`.
   useEffect(() => {
     const record = encodeStoredInputs({
       weightKg,
@@ -65,12 +97,8 @@ export default function App() {
       showHeelInput: inputs.showHeelInput,
     })
     if (record === null) return
-    try {
-      localStorage.setItem(INPUTS_STORAGE_KEY, record)
-    } catch {
-      // No localStorage, or it is full: carry on without memory.
-    }
-  }, [weightKg, lcgPercent, kgMm, inputs.showHeelInput, inputs.heelDeg])
+    void store.write(INPUTS_STORAGE_KEY, record)
+  }, [store, weightKg, lcgPercent, kgMm, inputs.showHeelInput, inputs.heelDeg])
 
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)
@@ -87,9 +115,7 @@ export default function App() {
   // Records are immutable snapshots, and the roster de-duplicates by the run's
   // CONTENT: the same run arriving twice (a re-import, a re-solve of the same
   // conditions) keeps ONE entry, and the entry already there keeps its id.
-  const [roster, setRoster] = useState<RunRecord[]>(() =>
-    readRoster((key) => localStorage.getItem(key)),
-  )
+  const [roster, setRoster] = useState<RunRecord[]>(() => readRoster(store.read))
   // The same array in a ref, so `addRecord`/`removeRecord` can read it while
   // they are also replacing it. A `setRoster(prev => ...)` updater alone cannot
   // answer WITH the entry it stored — the updater's return is the next state,
@@ -115,13 +141,21 @@ export default function App() {
   }, [])
 
   /**
-   * A roster write that failed (private mode, quota) is SURFACED, not
-   * swallowed: the runs stay in memory and the app keeps working, but a saved
-   * run that silently never persisted is a lie the user finds out about at the
-   * next reload. The cause travels with the warning - a quota error and a
-   * refused write mean very different things to whoever reads it.
+   * A roster write that failed (private mode, quota, a refused settings write)
+   * is SURFACED, not swallowed: the runs stay in memory and the app keeps
+   * working, but a saved run that silently never persisted is a lie the user
+   * finds out about at the next reload. The cause travels with the warning - a
+   * quota error and a refused write mean very different things to whoever
+   * reads it.
+   *
+   * This is every refusal, browser and desktop alike: the store's write is
+   * asynchronous in both worlds now, so the refusal arrives as the rejection of
+   * the promise `writeRoster` returns and is classified here - which is why
+   * `localTransport().write` must let a `setItem` error through instead of
+   * swallowing it. The one exception is the store's own `onFailure` report for
+   * the DESKTOP write, which goes to `App` and the separate `settingsError`
+   * banner for every key EXCEPT this one.
    */
-  const [rosterError, setRosterError] = useState<string | null>(null)
   // The ids the last SUCCESSFUL write put in storage, seeded from the restored
   // roster (which came out of storage). "Nothing to lose" is a question about
   // ids, not lengths: a restored roster that cannot be re-written is NOT lost
@@ -134,32 +168,40 @@ export default function App() {
     // First run: whatever `readRoster` restored is what storage holds.
     const known = persistedIds.current ?? new Set(roster.map((record) => record.id))
     persistedIds.current = known
-    try {
-      writeRoster(roster, (key, value) => localStorage.setItem(key, value))
-      persistedIds.current = new Set(roster.map((record) => record.id))
-      setRosterError(null)
-    } catch (err) {
-      const cause = err instanceof Error ? err.message : String(err)
-      const risk = rosterWriteRisk(
-        roster.map((record) => record.id),
-        known,
-      )
-      if (risk.kind === 'deletion') {
-        setRosterError(
-          `This browser refused to save the run roster — the deletion did not stick, so the runs you removed are still stored and will come back on reload. (${cause})`,
+    // The write is AWAITED, not caught. The store's write never throws
+    // synchronously - both transports run behind its promise chain - so the
+    // pre-port `try`/`catch` around it could never fire, and a refusal
+    // (browser quota, a refused desktop write) arrives as a rejection on the
+    // promise `writeRoster` hands back. Classifying THAT is what keeps the
+    // banner meaningful; the classification itself is unchanged.
+    void writeRoster(roster, store.write).then(
+      () => {
+        persistedIds.current = new Set(roster.map((record) => record.id))
+        onRosterError(null)
+      },
+      (err: unknown) => {
+        const cause = err instanceof Error ? err.message : String(err)
+        const risk = rosterWriteRisk(
+          roster.map((record) => record.id),
+          known,
         )
-      } else if (risk.kind === 'volatile') {
-        const which =
-          risk.count === 1 ? 'the run you just added is' : `${risk.count} runs you just added are`
-        setRosterError(
-          `This browser refused to save the run roster — ${which} in memory only and will be lost on reload. (${cause})`,
-        )
-      } else {
-        // Every record on screen is already stored, so a refusal lost nothing.
-        setRosterError(null)
-      }
-    }
-  }, [roster])
+        if (risk.kind === 'deletion') {
+          onRosterError(
+            `This browser refused to save the run roster - the deletion did not stick, so the runs you removed are still stored and will come back on reload. (${cause})`,
+          )
+        } else if (risk.kind === 'volatile') {
+          const which =
+            risk.count === 1 ? 'the run you just added is' : `${risk.count} runs you just added are`
+          onRosterError(
+            `This browser refused to save the run roster - ${which} in memory only and will be lost on reload. (${cause})`,
+          )
+        } else {
+          // Every record on screen is already stored, so a refusal lost nothing.
+          onRosterError(null)
+        }
+      },
+    )
+  }, [roster, store, onRosterError])
 
   /**
    * The session's `modelHash -> mesh` cache, SHARED by both tabs.
@@ -405,18 +447,27 @@ export default function App() {
       <Rail tab={tab} onTab={setTab} />
       <main className="flex min-w-0 flex-1 flex-col">
         {/*
-          The roster warning sits ABOVE both tabs on purpose: it is raised by
-          the ANALYZE tab (every home solve auto-rosters its run), so a Compare
-          -only banner tells the user about a loss they have already caused,
-          only once they happen to switch. */}
-        {rosterError && (
-          <p
-            className="shrink-0 border-b border-warn/40 bg-warn/10 px-4 py-2 text-[11px] text-warn"
-            role="status"
-          >
-            {rosterError}
-          </p>
-        )}
+          The storage warnings sit ABOVE both tabs on purpose: they are raised
+          by the ANALYZE tab (every home solve auto-rosters its run), so a
+          Compare-only banner tells the user about a loss they have already
+          caused, only once they happen to switch.
+
+          Two banners, not one: the roster one clears itself on every
+          SUCCESSFUL roster write, and a single shared state meant that
+          clearing also wiped the desktop settings write's refusal, which is
+          raised asynchronously and is the only record that the user's saved
+          state never reached disk. */}
+        {[settingsError, rosterError]
+          .filter((message): message is string => message !== null)
+          .map((message) => (
+            <p
+              key={message}
+              className="shrink-0 border-b border-warn/40 bg-warn/10 px-4 py-2 text-[11px] text-warn"
+              role="status"
+            >
+              {message}
+            </p>
+          ))}
         {/*
           Both tabs stay MOUNTED for the whole session - switching only hides
           one. A tab's state dies with its component (the Compare slots, their
@@ -463,5 +514,67 @@ export default function App() {
         </div>
       </main>
     </div>
+  )
+}
+
+/**
+ * Boot: the only place left that knows which host it is on.
+ *
+ * The settings bag is read BEFORE the shell mounts. `readStoredInputs` and
+ * `readRoster` run in state initialisers, so on the desktop — where the bag is
+ * one IPC round trip to a JSON file — rendering first would show the defaults
+ * and then swap them under the user. Everything after the await is the same
+ * shell a browser tab mounts.
+ */
+export default function App() {
+  const [store, setStore] = useState<SettingsStore | null>(null)
+  // A refused settings write IS surfaced rather than swallowed: the runs stay in
+  // memory and the app keeps working, but a saved run that never reached disk is
+  // a lie the user finds out about at the next launch. This is the DESKTOP
+  // write's refusal, reported here after the fact; the roster's own refusal is
+  // classified by the shell into the separate roster banner, which is why there
+  // are two states and not one.
+  const [settingsError, setSettingsError] = useState<string | null>(null)
+  const [rosterError, setRosterError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let live = true
+    // No `.catch` here on purpose: `loadSettingsStore` never rejects (both
+    // transports guard their own read and `isTauri()` only reads a boolean), and
+    // a fallback that cannot run is dead code that hides the real contract -
+    // see the note on `loadSettingsStore` itself.
+    loadSettingsStore((key, cause) => {
+      if (!live) return
+      // The roster key is NOT reported here: the shell's own effect already
+      // classifies that refusal through `rosterWriteRisk`, which says whether
+      // the runs are really lost or merely still stored. A second, general
+      // banner for the same write would be noise on top of the accurate one.
+      if (key === COMPARE_STORAGE_KEY) return
+      setSettingsError(
+        `Settings were not written to disk - they are held in memory only and will be lost. (${cause})`,
+      )
+    }).then((next) => {
+      if (live) setStore(next)
+    })
+    return () => {
+      live = false
+    }
+  }, [])
+
+  if (store === null) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-[12px] text-ink-3">Loading settings…</p>
+      </div>
+    )
+  }
+
+  return (
+    <AppShell
+      store={store}
+      settingsError={settingsError}
+      rosterError={rosterError}
+      onRosterError={setRosterError}
+    />
   )
 }
