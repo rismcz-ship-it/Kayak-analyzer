@@ -39,6 +39,11 @@ misdiagnosis. Say so out loud whenever this port is discussed.
 
 ## The measured evidence (test hull `tests/test-kayak.stl`, real code path, Node 22)
 
+First measured 2026-12-01, while the fleet work was landing. Absolute numbers on this
+machine moved between rounds (the serial solve was 6.2 s in one and 9.3 s in another
+under different machine load), so the table below is kept for its SHAPE and the
+single-run figures are superseded by the re-measurement further down.
+
 | stage | time | share |
 | --- | --- | --- |
 | disk read | 23.5 ms | 0.2% |
@@ -52,9 +57,43 @@ published baseline. Everything touching the file is **517 ms (5%)**; the 9 s is 
 solver. The orient stage also runs on the main thread, which is the UI freeze on every
 load.
 
-**Consequence: the port will not make loading feel fast.** It fixes the workflow
-(real paths, no dialogs, folder watch), and that is real, but the 9-second wait is
-CPU-bound in `solveTrim` and needs its own fix.
+### Re-measured 2026-12-02 on `feat/tauri-desktop-port` @ `807cb4c` (after the fleet)
+
+Same hull, same app default pose (75 kg, LCG 52%, KG 280 mm, heel 0°, ±4.5° at 0.1°),
+same machine, ONE process: serial `solveTrim` and the fleet's `solveInFleet` timed
+back to back, three runs each after a discarded warm-up, min reported. The fleet ran
+through the REAL coordinator with REAL nested `worker_threads` behind a `Worker` shim
+(only the worker runtime differs from a browser's) and its result was compared
+field-by-field against the serial one: **identical**.
+
+| stage | serial path (min) | fleet path (min) | fleet share of a load |
+| --- | --- | --- | --- |
+| disk read | 1.6 ms | 1.6 ms | 0.0% |
+| `sha256Hex` | 4.7 ms | 4.7 ms | 0.1% |
+| `STLLoader().parse` | 49.6 ms | 49.6 ms | 1.3% |
+| `autoOrientToZUp` | 5.4 ms | 5.4 ms | 0.1% |
+| `computeBounds` + `centerToOrigin` | 3.6 ms | 3.6 ms | 0.1% |
+| `computeVertexNormals` | 5.4 ms | 5.4 ms | 0.1% |
+| `analyzeMesh` | 196.6 ms | 196.6 ms | 5.2% |
+| **the solve** | **6,150.9 ms** | **3,539.9 ms** | **93.0%** |
+| **a load, end to end** | **6.42 s** | **3.81 s** | |
+
+**1.74×**, and `prepareSolveContext` (the decimate, 40,212 → 12,000 triangles) is
+865 ms of structurally serial work in BOTH paths — the pool parallelises the 30
+candidate angles and the 10 GZ angles, not the decimate or the final
+`findDraft0Trim`. Every result reproduced the baseline: trim 3.60°, draft 127.9 mm,
+991 planes, GM 106.9 mm, 10 GZ points, and the fleet's 30 progress messages in ladder
+order.
+
+**Consequence: the "8.98 s / 94.6%" line above is stale twice over.** The fleet
+(`0586f61`) already cut the solve by 1.74× before the port began, so a load that cost
+~9.5 s costs ~3.8 s today; and the SHARE is still ~93% — the solve remains the load,
+just at a third of the size. The remaining ceilings, in order: the decimate (865 ms,
+structurally serial), per-angle clipper cost, and the unproven part of the fleet —
+nested module workers actually RUNNING in WebView2/Chromium, which no Node measurement
+can show. If WebView2 refuses them, the app silently runs the 6.15 s serial path with
+correct answers, so the only way to tell the two paths apart on Richard's machine is a
+real `tauri dev` boot (see Open below).
 
 ## Known traps
 
@@ -96,6 +135,7 @@ CPU-bound in `solveTrim` and needs its own fix.
 | Unit tests | all 25 assertion suites chained by `npm test` |
 | Packaged build | `npm run build` exits 0; `dist/assets/fleet-worker-CiZFAytU.js` is emitted **self-contained** (no import/export statements) and both spawn sites (`solver-fleet.ts`, `solver-client.ts`) stay literal |
 | The web build still works | `isDesktop()` is false in a tab; the same `npm run dev` + `npm run build` are the browser ones |
+| Load cost, re-measured 2026-12-02 | one Node process, HEAD `807cb4c`: serial `solveTrim` 6,150.9 ms vs the fleet's `solveInFleet` 3,539.9 ms (1.74×), results field-for-field identical, baseline reproduced (trim 3.60°, draft 127.9 mm, 991 planes, GM 106.9 mm) |
 
 STL bytes cross the bridge as `tauri::ipc::Response` (an `ArrayBuffer`), not as a serde
 `Vec<u8>` — a JSON array of numbers would be several times the size of the file. The 25 MB
@@ -120,6 +160,12 @@ added to it and is verified by a passing `cargo check`.
 
 1. **Will anyone but Richard run this app?** Gates packaging and signing, not the
    architecture. Unanswered.
+2. **Which path does the desktop app actually run — the fleet or the serial fallback?**
+   The nested `worker_threads` measurement proves the coordinator and the speedup under
+   Node; nested module workers RUNNING in WebView2/Chromium is still unmeasured (see
+   "Measured speedup" in `docs/notes/solver-fleet.md`). One `tauri dev` boot settles it:
+   the same hull solved in ~3.5 s proves the fleet, ~6.2 s proves the silent fallback,
+   and the answers are identical either way, so the wall clock is the only tell.
 
 ## Next steps
 
@@ -128,5 +174,8 @@ added to it and is verified by a passing `cargo check`.
 2. The folder watcher (`notify`) and a save-to-disk export (`references/` schemas still
    have no producer — that export was removed 2026-11-26) are both deliberately **not**
    built. Revisit them only if the workflow needs them.
-3. The real speed problem is still `solveTrim` (8.98 s, 94.6% of a load). The port did not
-   move that number and was never meant to.
+3. The speed picture was re-measured 2026-12-02 after the fleet landed: a load is ~3.8 s
+   end to end, of which the solve is ~3.5 s (93%). The port did not move that number and
+   was never meant to; the fleet did. What is LEFT in the solve is the parity between
+   this Node figure and the desktop app (nested module workers running in WebView2 —
+   open question 2) and, underneath it, the decimate's 865 ms of structurally serial work.

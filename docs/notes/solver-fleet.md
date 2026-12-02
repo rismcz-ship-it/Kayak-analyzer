@@ -14,6 +14,10 @@ committed test hull, real code path, Node 22, i5-12500H (16 logical cores).
 | GZ curve, 10 heel angles | 3627 ms | ~36% | **yes — 10 independent solves** |
 | full `solveTrim` (serial) | 9984 ms | | trim 3.60°, draft 127.9 mm, 991 planes |
 
+(The 9984 ms is one load round; a later round of the same code measured 6,150.9 ms. The
+machine's load moved both that and this table's split — treat the SHAPE as the fact and
+the absolutes as dated. Verified again on `807cb4c`, below.)
+
 The sweep and the curve are 94% of the wait and are two independent batches of heavy solves.
 There is no module-level mutable state in `hydrostatics.ts` / `geometry.ts`, and `solveTrim` is
 called only from `solver-worker.ts`, so the change is containable.
@@ -185,6 +189,21 @@ the same coordinator, the same job bodies and the same hardware contention, so t
 should carry over, but the Node figure is the one this note stands behind. Machine load
 moved the serial baseline between 6.2 s and 9.3 s across rounds — every ratio above is
 within-process, which is the only honest comparison.
+
+**Re-measured 2026-12-02 on `feat/tauri-desktop-port` @ `807cb4c`** (the Tauri port adds
+nothing to the solver, so this also states the fleet's cost on the tree as it stands). Same
+method — one process, three alternating runs of each path after a discarded warm-up, min
+reported, the real coordinator with real nested `worker_threads` behind a `Worker` shim:
+
+| | serial `solveTrim` | fleet (pool of 4) | speedup |
+| --- | --- | --- | --- |
+| warm solve, min of 3 | 6,150.9 ms | 3,539.9 ms | **1.74×** |
+| `prepareSolveContext` (decimate) | 865 ms | 865 ms (same, on the calling thread) | |
+
+Every fleet result field-for-field identical to the serial one, and the baseline
+reproduced: trim 3.60°, draft 127.9 mm, 991 planes, GM 106.9 mm, 10 GZ points, 30 progress
+messages in ladder order. The whole file-load path (read, hash, parse, orient, centre,
+normals, analyze) is 267 ms, so a load is ~3.8 s against the brief's pre-fleet ~9.5 s.
 
 **If more speed is ever wanted**, the levers in order of measured leverage: (a) the decimate
 is 1.1 s of structurally serial work — the only remaining large serial block; (b) per-angle
