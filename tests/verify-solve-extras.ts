@@ -32,6 +32,10 @@
 // `onAngle` is checked for its count AND for being a pure observer: a solve
 // WITH the callback must return exactly the same numbers as one without.
 //
+// Section 10 is the water-density option. Fresh 1000 is the DEFAULT, so every
+// case above never names it and stays green untouched; the ones below do. On a
+// box the answer is closed-form, on the real hull it is a plausibility band.
+//
 // Run: npm.cmd exec -- tsx tests/verify-solve-extras.ts
 
 import { readFileSync } from 'node:fs'
@@ -51,7 +55,11 @@ import {
   compute_gz_curve_geometric,
   DEFAULT_KG_MM,
   findDraft0Trim,
+  MM3_PER_KG,
+  mm3PerKgFor,
+  RHO_KG_PER_M3,
   solveTrim,
+  WATER_DENSITY_KG_PER_M3,
 } from '../src/lib/hydrostatics.js'
 
 /** Shape of the `onAngle` progress payload Task 1 adds to `solveTrim`. */
@@ -612,6 +620,235 @@ console.log('=== 9. endTipImmersionDeg does not follow fixedHeelDeg ===')
     'the angle is the same at every fixed heel',
     angles.every((a) => a === angles[0]),
     `heel 0/10/20 deg -> ${angles.join(' / ')} (upright basis)`,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Task 1 of the settings tab: water density is ONE solve option, and fresh
+// water is still the default - which is why no suite above mentions it and
+// every one of them stays green untouched. These cases are the ones that ask
+// what happens when the caller asks for the other water.
+//
+// A box is the right load case because the answer is closed-form. At a fixed
+// mass the displaced VOLUME is fixed, so a denser water floats the same boat
+// shallower by exactly rho_fresh / rho_salt; and everything that is pure
+// geometry - the waterplane and its moments, LWL/BWL, Cb/Cp/Cm/Cwp, the LCF -
+// belongs to the same boat at the same load and must not move at all. TPC is
+// the one figure that IS meant to move, because it is mass per centimetre.
+//
+// The draft is NOT bit-exact, and must not be expected to be: `findDraft0Trim`
+// brackets a 10 mm window and bisects until it is 0.05 mm wide, so each water
+// reports its waterline inside its own 0.05 mm envelope. That is an ABSOLUTE
+// quantum, so the draft relation below is banded absolutely (0.1 mm = the two
+// envelopes added, in the ratio the 1000/1025 scaling implies) rather than
+// relatively, which would demand precision the bracket never had.
+console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) ===')
+{
+  const L = 2000
+  const B = 600
+  const T = 400
+  const mesh = boxMesh(L, B, T)
+  const kg = 50
+  const KG = 100
+  const SALT = WATER_DENSITY_KG_PER_M3.salt
+  const saltPerKg = mm3PerKgFor(SALT)
+  const DRAFT_RATIO = WATER_DENSITY_KG_PER_M3.fresh / SALT
+  // The closed form each water should land on: target mass -> target volume ->
+  // target volume / (L * B) on a prism.
+  const exactFreshDraft = (kg * mm3PerKgFor()) / (L * B)
+  const exactSaltDraft = (kg * saltPerKg) / (L * B)
+
+  // --- the vocabulary, and the conversion it implies -----------------------
+  check(
+    'WATER_DENSITY_KG_PER_M3.fresh = RHO_KG_PER_M3',
+    WATER_DENSITY_KG_PER_M3.fresh === RHO_KG_PER_M3,
+    `fresh ${WATER_DENSITY_KG_PER_M3.fresh} = RHO_KG_PER_M3 ${RHO_KG_PER_M3} kg/m3`,
+  )
+  check('WATER_DENSITY_KG_PER_M3.salt = 1025', SALT === 1025, `salt ${SALT} kg/m3`)
+  check(
+    'mm3PerKgFor() defaults to fresh water',
+    mm3PerKgFor() === MM3_PER_KG,
+    `${mm3PerKgFor()} mm3/kg = MM3_PER_KG ${MM3_PER_KG}`,
+  )
+  check(
+    'mm3PerKgFor(1000) is the fresh constant',
+    mm3PerKgFor(WATER_DENSITY_KG_PER_M3.fresh) === MM3_PER_KG,
+    `${mm3PerKgFor(WATER_DENSITY_KG_PER_M3.fresh)} mm3/kg`,
+  )
+  check(
+    'mm3PerKgFor(1025) = 1e9 / rho',
+    saltPerKg === 1e9 / SALT,
+    `${saltPerKg} mm3/kg (a kg of sea water displaces less than a litre)`,
+  )
+
+  // --- the same mass, in the two waters ------------------------------------
+  const fresh = findDraft0Trim(mesh, kg, KG, 0)
+  const salt = findDraft0Trim(mesh, kg, KG, 0, saltPerKg)
+
+  check(
+    'each water solves its own analytic draft',
+    Math.abs(fresh.draftMm - exactFreshDraft) < 0.1 &&
+      Math.abs(salt.draftMm - exactSaltDraft) < 0.1,
+    `fresh ${fresh.draftMm.toFixed(4)} vs ${exactFreshDraft.toFixed(4)}, ` +
+      `salt ${salt.draftMm.toFixed(4)} vs ${exactSaltDraft.toFixed(4)} mm ` +
+      `(both inside their 0.05 mm bisection window)`,
+  )
+  check(
+    'salt draft = fresh draft * rho_fresh/rho_salt',
+    Math.abs(salt.draftMm - fresh.draftMm * DRAFT_RATIO) < 0.1,
+    `${salt.draftMm.toFixed(4)} vs ${(fresh.draftMm * DRAFT_RATIO).toFixed(4)} mm, ` +
+      `out by ${Math.abs(salt.draftMm - fresh.draftMm * DRAFT_RATIO).toFixed(4)} mm of the ` +
+      `0.1 mm two-window bound`,
+  )
+  check(
+    'fresh displacementKg reads the target mass',
+    rel(fresh.displacementKg, kg) < 1e-3,
+    `${fresh.displacementKg} kg vs target ${kg}`,
+  )
+  check(
+    'salt displacementKg reads the SAME target mass',
+    rel(salt.displacementKg, kg) < 1e-3,
+    `${salt.displacementKg} kg vs target ${kg} - the density is never in the reading`,
+  )
+  // Same boat, same load: these are pure geometry and are bit-identical, not
+  // merely close. A prism cut at a different height of the same box is the
+  // same rectangle, so the clipper's own arithmetic agrees exactly.
+  check(
+    'waterplane area is identical in salt water',
+    salt.waterplaneAreaMm2 === fresh.waterplaneAreaMm2,
+    `${salt.waterplaneAreaMm2} vs ${fresh.waterplaneAreaMm2} mm2`,
+  )
+  check(
+    'waterplane Iyy is identical in salt water',
+    salt.waterplaneIyyMm4 === fresh.waterplaneIyyMm4,
+    `${salt.waterplaneIyyMm4.toExponential(6)} vs ${fresh.waterplaneIyyMm4.toExponential(6)} mm4`,
+  )
+  check('LWL is identical in salt water', salt.LWL === fresh.LWL, `${salt.LWL} vs ${fresh.LWL} mm`)
+  check('BWL is identical in salt water', salt.BWL === fresh.BWL, `${salt.BWL} vs ${fresh.BWL} mm`)
+  check('Cb is identical in salt water', salt.Cb === fresh.Cb, `${salt.Cb} vs ${fresh.Cb}`)
+  check('Cp is identical in salt water', salt.Cp === fresh.Cp, `${salt.Cp} vs ${fresh.Cp}`)
+  check('Cm is identical in salt water', salt.Cm === fresh.Cm, `${salt.Cm} vs ${fresh.Cm}`)
+  check('Cwp is identical in salt water', salt.Cwp === fresh.Cwp, `${salt.Cwp} vs ${fresh.Cwp}`)
+  check(
+    'LCF is identical in salt water',
+    salt.waterplaneCentroidX === fresh.waterplaneCentroidX,
+    `${salt.waterplaneCentroidX} vs ${fresh.waterplaneCentroidX} mm`,
+  )
+  // What DOES move, and in the right direction: a shallower boat wets less
+  // hull, and a denser water needs more mass to sink it a centimetre.
+  check(
+    'wetted surface falls as the boat sits shallower',
+    salt.wettedSurfaceAreaMm2 < fresh.wettedSurfaceAreaMm2,
+    `${salt.wettedSurfaceAreaMm2.toFixed(1)} vs ${fresh.wettedSurfaceAreaMm2.toFixed(1)} mm2`,
+  )
+  check(
+    'TPC rises by exactly the density ratio',
+    rel(salt.tpcTonnesPerCm, fresh.tpcTonnesPerCm / DRAFT_RATIO) < 1e-12,
+    `${salt.tpcTonnesPerCm} vs ${fresh.tpcTonnesPerCm / DRAFT_RATIO} t/cm ` +
+      `(fresh ${fresh.tpcTonnesPerCm}); sea water is 2.5% denser`,
+  )
+
+  // --- through solveTrim, on the app's sweep window -------------------------
+  const WINDOW = { kgMm: KG, maxTrimDeg: 4.5, trimStepDeg: 0.1, fixedHeelDeg: 0 }
+  const sFresh = solveTrim(mesh, kg, WINDOW)
+  const sSalt = solveTrim(mesh, kg, { ...WINDOW, waterDensityKgM3: SALT })
+
+  check(
+    'solveTrim: salt draft is shallower by the density ratio',
+    Math.abs(sSalt.draftMm - sFresh.draftMm * DRAFT_RATIO) < 0.1,
+    `${sSalt.draftMm.toFixed(4)} vs ${(sFresh.draftMm * DRAFT_RATIO).toFixed(4)} mm`,
+  )
+  check(
+    'solveTrim: the trim is the same angle in both waters',
+    sSalt.trimDeg === sFresh.trimDeg,
+    `fresh ${sFresh.trimDeg} deg vs salt ${sSalt.trimDeg} deg`,
+  )
+  check(
+    'solveTrim: the sweep costs the same in both waters',
+    sSalt.planesEvaluated === sFresh.planesEvaluated,
+    `${sSalt.planesEvaluated} planes vs ${sFresh.planesEvaluated}`,
+  )
+  check(
+    'solveTrim: displacementKg still reads the target in salt',
+    rel(sSalt.displacementKg, kg) < 1e-3,
+    `${sSalt.displacementKg} kg vs target ${kg}`,
+  )
+  // Fresh is the DEFAULT, not merely the documented one: naming it explicitly
+  // must be the same computation, bit for bit.
+  check(
+    'solveTrim: naming fresh is bit-identical to omitting it',
+    (() => {
+      const explicit = solveTrim(mesh, kg, { ...WINDOW, waterDensityKgM3: RHO_KG_PER_M3 })
+      return (
+        explicit.draftMm === sFresh.draftMm &&
+        explicit.trimDeg === sFresh.trimDeg &&
+        explicit.LWL === sFresh.LWL &&
+        explicit.GM === sFresh.GM &&
+        explicit.displacementKg === sFresh.displacementKg &&
+        explicit.waterplaneAreaMm2 === sFresh.waterplaneAreaMm2 &&
+        explicit.tpcTonnesPerCm === sFresh.tpcTonnesPerCm
+      )
+    })(),
+    `draft ${sFresh.draftMm.toFixed(4)}, trim ${sFresh.trimDeg}, GM ${sFresh.GM.toFixed(3)}`,
+  )
+
+  // --- the guard ------------------------------------------------------------
+  // A density of zero makes every volume comparison in the bracket degenerate
+  // and a non-finite one poisons it silently, so both are rejected the way
+  // kgMm is - and rejected BEFORE the sweep, so no progress is posted for a
+  // solve that never ran.
+  for (const bad of [0, -1000, Number.NaN, Number.POSITIVE_INFINITY]) {
+    let message = 'did not throw'
+    const posted: number[] = []
+    try {
+      solveTrim(mesh, kg, {
+        ...WINDOW,
+        waterDensityKgM3: bad,
+        onAngle: (info) => posted.push(info.index),
+      })
+    } catch (err) {
+      message = (err as Error).message
+    }
+    check(
+      `waterDensityKgM3 = ${bad} is rejected`,
+      message === `solveTrim: waterDensityKgM3 must be > 0 (got ${bad})`,
+      message,
+    )
+    check(
+      `waterDensityKgM3 = ${bad} posts no progress`,
+      posted.length === 0,
+      `${posted.length} callback(s)`,
+    )
+  }
+
+  // --- the real hull: a plausibility band, not the closed form --------------
+  // A kayak's waterplane is not a prism, so a shallower draft is NOT 2.44%
+  // shallower - the beam tapers, so holding the waterplane needs proportionally
+  // more sinkage than the density alone gives. What must hold is the physics:
+  // the same 75 kg reads as 75 kg, the trim is unchanged, and TPC rises.
+  const hFresh = solveTrim(openHull(), 75, APP_WINDOW)
+  const hSalt = solveTrim(openHull(), 75, { ...APP_WINDOW, waterDensityKgM3: SALT })
+  check(
+    'real hull: the salt draft is shallower',
+    hSalt.draftMm < hFresh.draftMm,
+    `fresh ${hFresh.draftMm.toFixed(1)} vs salt ${hSalt.draftMm.toFixed(1)} mm - ` +
+      `${(((hFresh.draftMm - hSalt.draftMm) / hFresh.draftMm) * 100).toFixed(2)}% up, not the ` +
+      `${((1 - DRAFT_RATIO) * 100).toFixed(2)}% a prism would give, because the beam tapers`,
+  )
+  check(
+    'real hull: the same trim angle in both waters',
+    hSalt.trimDeg === hFresh.trimDeg,
+    `fresh ${hFresh.trimDeg} deg vs salt ${hSalt.trimDeg} deg`,
+  )
+  check(
+    'real hull: salt displacementKg still reads the target',
+    rel(hSalt.displacementKg, 75) < 1e-3,
+    `${hSalt.displacementKg.toFixed(3)} kg vs target 75`,
+  )
+  check(
+    'real hull: TPC rises with density',
+    hSalt.tpcTonnesPerCm > hFresh.tpcTonnesPerCm,
+    `fresh ${hFresh.tpcTonnesPerCm.toFixed(6)} vs salt ${hSalt.tpcTonnesPerCm.toFixed(6)} t/cm`,
   )
 }
 

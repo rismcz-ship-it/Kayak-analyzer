@@ -3,7 +3,9 @@
 // Conventions (shared with src/lib/geometry.ts):
 // - Z-up, X = LOA (forward), Y = BOA (side). All STL units are millimetres.
 // - "Draft" is measured upwards from the keel (bounding-box min Z).
-// - Fresh water: rho = 1000 kg/m^3, so 1 kg <-> 1 L <-> 1_000_000 mm^3.
+// - Fresh water by default: rho = 1000 kg/m^3, so 1 kg <-> 1 L <-> 1_000_000 mm^3.
+//   Denser water is one solve option (`waterDensityKgM3`): the conversion it
+//   implies is derived once by `mm3PerKgFor` and threaded through the solve.
 // - Zero trim means the waterplane is horizontal (no heel, no trim angle).
 //
 // Public entry points:
@@ -50,7 +52,7 @@ export interface Draft0TrimResult {
   waterlineZ: number
   /** Displaced volume at the interpolated waterline, mm^3. */
   displacedVolumeMm3: number
-  /** displacedVolumeMm3 / 1e6 — should equal targetKg for fresh water. */
+  /** displacedVolumeMm3 / mm3PerKg — equals targetKg for the water this call used. */
   displacementKg: number
   targetKg: number
   /** Center of Buoyancy (LCB) in mesh coordinates. */
@@ -118,7 +120,8 @@ export interface Draft0TrimResult {
   waterplaneIyyMm4: number
   /**
    * Tonnes per centimetre immersion: the mass added by 1 cm of sinkage.
-   * Awp[m²] / 100 for fresh water (ρ = 1000 kg/m³).
+   * Awp[m²] × ρ[t/m³] / 100 at the water density this solve used (fresh water,
+   * ρ = 1 t/m³, reduces it to Awp[m²] / 100).
    */
   tpcTonnesPerCm: number
 }
@@ -265,7 +268,8 @@ export interface TrimSolveResult {
    */
   waterplaneIyyMm4: number
   /**
-   * Tonnes per centimetre immersion: Awp[m²] / 100, fresh water.
+   * Tonnes per centimetre immersion: Awp[m²] × ρ[t/m³] / 100 at the water
+   * density this solve used (Awp[m²] / 100 in fresh water).
    */
   tpcTonnesPerCm: number
   /**
@@ -331,6 +335,30 @@ export function compute_gz_curve(
 
 /** Fresh-water density: 1000 kg/m^3. */
 export const RHO_KG_PER_M3 = 1000
+
+/** The waters a solve can be run in. Fresh is the default everywhere. */
+export type WaterKind = 'fresh' | 'salt'
+
+/** Reference freshwater and seawater densities, kg/m^3. */
+export const WATER_DENSITY_KG_PER_M3: Record<WaterKind, number> = {
+  fresh: RHO_KG_PER_M3,
+  salt: 1025,
+}
+
+/**
+ * mm^3 of displaced water per kg at `rho` kg/m^3 — the volume<->mass
+ * conversion the whole solver consumes. A m^3 holds 1e9 mm^3, so a kg of
+ * water occupies 1e9 / rho mm^3: fresh water gives exactly 1e6 mm^3, matching
+ * {@link MM3_PER_KG}. Defaults to fresh water.
+ *
+ * This is the SINGLE arithmetic definition of the conversion; no caller
+ * re-derives it, so serial, fleet and worker paths all divide by the same
+ * double and stay bit-identical.
+ */
+export function mm3PerKgFor(waterDensityKgM3?: number): number {
+  return 1e9 / (waterDensityKgM3 ?? RHO_KG_PER_M3)
+}
+
 /** mm^3 per kg of fresh-water displacement (1 kg <-> 1 L). */
 export const MM3_PER_KG = 1_000_000
 /**
@@ -878,7 +906,8 @@ export function volumeBelowPlane(positions: Float32Array, h: number): number {
  * interpolated waterline — so `displacementKg` confirms the weight balance.
  *
  * @param mesh Hull mesh (Z-up; draft measured from bbox min Z = keel).
- * @param target_kg Target displacement mass in kg (fresh water, 1 kg = 1 L).
+ * @param target_kg Target displacement mass in kg — 1 kg = 1 L in fresh water,
+ *   and the displaced volume follows the density the caller passes too.
  * @param KG Optional center of gravity height above keel (mm) for GM calculation.
  * @param heelRad Optional heel angle in radians. Positive = the -Y side goes down (see
  *   `applyRollX`); applied as an X-rotation before solving.
@@ -910,6 +939,7 @@ export function solveDraftLcb(
   mesh: MeshLike,
   target_kg: number,
   heelRad?: number,
+  mm3PerKg: number = MM3_PER_KG,
 ): {
   draftMm: number
   waterlineZ: number
@@ -942,7 +972,7 @@ export function solveDraftLcb(
   const bounds = computeBounds(workingPositions)
   const minZ = bounds.min.z
   const maxZ = bounds.max.z
-  const targetVolumeMm3 = target_kg * MM3_PER_KG
+  const targetVolumeMm3 = target_kg * mm3PerKg
 
   let planesEvaluated = 1
   const upperV = volumeBelowPlane(workingPositions, maxZ)
@@ -1017,6 +1047,7 @@ function waterplaneExtras(
   clip: ClippedBelow,
   lwlMm: number,
   bwlMm: number,
+  mm3PerKg: number = MM3_PER_KG,
 ): {
   waterplaneLoopCount: number
   Cwp: number
@@ -1033,8 +1064,9 @@ function waterplaneExtras(
     wettedSurfaceAreaMm2: Math.max(0, computeSurfaceAreaMm2(clipped) - waterplaneAreaMm2),
     waterplaneCentroidX,
     waterplaneIyyMm4,
-    // Fresh water (ρ = 1000 kg/m³): 1 cm of extra sinkage displaces Awp[m²]/100 t.
-    tpcTonnesPerCm: waterplaneAreaMm2 / 1_000_000 / 100,
+    // TPC = Awp[m²] × ρ[t/m³] / 100, and ρ[t/m³] = 1e6 / mm3PerKg, so the
+    // division is by mm3PerKg — exactly Awp[m²]/100 at the 1e6 fresh default.
+    tpcTonnesPerCm: waterplaneAreaMm2 / (mm3PerKg * 100),
   }
 }
 
@@ -1043,6 +1075,7 @@ export function findDraft0Trim(
   target_kg: number,
   KG?: number,
   heelRad?: number,
+  mm3PerKg: number = MM3_PER_KG,
 ): Draft0TrimResult {
   const positions = toPositions(mesh)
   if (positions.length === 0) throw new Error('findDraft0Trim: empty mesh')
@@ -1076,7 +1109,7 @@ export function findDraft0Trim(
   const bounds = computeBounds(workingPositions)
   const minZ = bounds.min.z
   const maxZ = bounds.max.z
-  const targetVolumeMm3 = target_kg * MM3_PER_KG
+  const targetVolumeMm3 = target_kg * mm3PerKg
 
   const totalVolumeMm3 = Math.abs(signedVolumeMm3(positions))
   if (targetVolumeMm3 > totalVolumeMm3) {
@@ -1146,7 +1179,7 @@ export function findDraft0Trim(
       draftMm,
       waterlineZ: maxZ,
       displacedVolumeMm3: upperV,
-      displacementKg: upperV / MM3_PER_KG,
+      displacementKg: upperV / mm3PerKg,
       targetKg: target_kg,
       lcb,
       waterplaneAreaMm2,
@@ -1168,7 +1201,7 @@ export function findDraft0Trim(
       bowFreeboardMm: Number(bowFreeboardMm.toFixed(1)),
       sternFreeboardMm: Number(sternFreeboardMm.toFixed(1)),
       heelDeg: heelRad ? (heelRad * 180) / Math.PI : 0,
-      ...waterplaneExtras(clip, LWL, BWL),
+      ...waterplaneExtras(clip, LWL, BWL, mm3PerKg),
     }
   }
 
@@ -1219,7 +1252,7 @@ export function findDraft0Trim(
   const boundsForLcb = computeBounds(workingPositions)
   lcb.y = boundsForLcb.center.y
 
-  const displacementKg = verifiedVolumeMm3 / MM3_PER_KG
+  const displacementKg = verifiedVolumeMm3 / mm3PerKg
   const relErr = Math.abs(verifiedVolumeMm3 - targetVolumeMm3) / targetVolumeMm3
 
   // Compute Block Coefficient (Cb): Cb = V / (LWL × BWL × draft)
@@ -1305,7 +1338,7 @@ export function findDraft0Trim(
     bowFreeboardMm: Number(bowFreeboardMm.toFixed(1)),
     sternFreeboardMm: Number(sternFreeboardMm.toFixed(1)),
     heelDeg: heelRad ? (heelRad * 180) / Math.PI : 0,
-    ...waterplaneExtras(clip, LWL, BWL),
+    ...waterplaneExtras(clip, LWL, BWL, mm3PerKg),
   }
 }
 
@@ -1349,7 +1382,7 @@ export function gzPointAt(frame: GzAngleFrame, deg: number): GZPoint {
     // anchor of the deck-edge immersion interpolation in `solveTrim`, and
     // without it the first interpolation step has nothing to interpolate
     // from. One draft solve per curve is the price of that anchor.
-    const r = findDraft0Trim(frame.positions, frame.targetKg, frame.kgMm, 0)
+    const r = findDraft0Trim(frame.positions, frame.targetKg, frame.kgMm, 0, frame.mm3PerKg)
     return {
       heelDeg: deg,
       GZ: 0,
@@ -1366,7 +1399,7 @@ export function gzPointAt(frame: GzAngleFrame, deg: number): GZPoint {
 
   // Sink to the SAME displacement as the parent solve. findDraft0Trim owns
   // heel, so it is called with heelRad = 0 on an already-heeled mesh.
-  const r = findDraft0Trim(heeled, frame.targetKg, frame.kgMm, 0)
+  const r = findDraft0Trim(heeled, frame.targetKg, frame.kgMm, 0, frame.mm3PerKg)
 
   // Re-clip for the immersed centroid. findDraft0Trim forces lcb.y onto the
   // centreline, which is right for reporting LCB but destroys the very
@@ -1402,6 +1435,8 @@ export interface GzAngleFrame {
   centerZ: number
   targetKg: number
   kgMm: number
+  /** mm^3 per kg at the requested water density — see {@link mm3PerKgFor}. */
+  mm3PerKg: number
 }
 
 export function compute_gz_curve_geometric(
@@ -1409,6 +1444,7 @@ export function compute_gz_curve_geometric(
   target_kg: number,
   KG: number,
   heelAnglesDeg: number[] = DEFAULT_GZ_HEEL_ANGLES_DEG,
+  mm3PerKg: number = MM3_PER_KG,
 ): GZPoint[] {
   const positions = toPositions(solveMesh)
   if (positions.length === 0) throw new Error('compute_gz_curve_geometric: empty mesh')
@@ -1423,6 +1459,7 @@ export function compute_gz_curve_geometric(
     centerZ: bounds.center.z,
     targetKg: target_kg,
     kgMm: KG,
+    mm3PerKg,
   }
   return heelAnglesDeg.map((deg) => gzPointAt(frame, deg))
 }
@@ -1517,6 +1554,8 @@ export interface TrimAngleFrame {
   targetKg: number
   /** Heel the solve applies internally (radians). Trim is the job's own angle. */
   fixedHeelRad: number
+  /** mm^3 per kg at the requested water density — see {@link mm3PerKgFor}. */
+  mm3PerKg: number
   /** Pivot X of the trim rotation (the target LCG station). */
   targetLcgX: number
   /** Pivot Z of the trim rotation: the decimated mesh's bbox centre Z. */
@@ -1562,7 +1601,7 @@ export function evaluateTrimAngle(
   // Trim only. Heel is applied inside the solve, which owns it — rolling here
   // as well would apply the angle twice.
   applyPitchY(pitched, rad, frame.targetLcgX, frame.pivotZ)
-  const res = solveDraftLcb(pitched, frame.targetKg, frame.fixedHeelRad)
+  const res = solveDraftLcb(pitched, frame.targetKg, frame.fixedHeelRad, frame.mm3PerKg)
   const sinA = Math.sin(rad)
   const posedCgX = frame.targetLcgX - (frame.cgZ - frame.pivotZ) * sinA
   return {
@@ -1647,6 +1686,13 @@ export interface SolveTrimOptions {
    */
   kgMm?: number
   /**
+   * Density of the water the hull floats in, kg/m^3. Default 1000 (fresh);
+   * 1025 is sea water. The solver never divides volume by this directly - it
+   * converts once, via {@link mm3PerKgFor}, into the mm^3-per-kg figure the
+   * search brackets on, so a denser water floats the same mass shallower.
+   */
+  waterDensityKgM3?: number
+  /**
    * Progress observer for the trim sweep. Called once per candidate angle,
    * after that angle has been evaluated, with `index` counting 1..`total`
    * across BOTH sweeps so a progress bar has one continuous scale. `total`
@@ -1694,6 +1740,8 @@ export interface SolveContext {
   coarseStepDeg: number
   fixedHeelDeg: number
   fixedHeelRad: number
+  /** mm^3 per kg at the requested water density — see {@link mm3PerKgFor}. */
+  mm3PerKg: number
   coarseCount: number
   fineCount: number
   angleTotal: number
@@ -1767,6 +1815,14 @@ export function prepareSolveContext(
   if (!Number.isFinite(kgMm) || kgMm <= 0) {
     throw new Error(`solveTrim: kgMm must be > 0 (got ${kgMm})`)
   }
+  // Water density. Guarded exactly like kgMm above, before the sweep runs:
+  // a zero or non-finite density would make every volume comparison in the
+  // bracket degenerate (or divide by zero) rather than fail at one site.
+  const waterDensityKgM3 = options?.waterDensityKgM3 ?? RHO_KG_PER_M3
+  if (!Number.isFinite(waterDensityKgM3) || waterDensityKgM3 <= 0) {
+    throw new Error(`solveTrim: waterDensityKgM3 must be > 0 (got ${waterDensityKgM3})`)
+  }
+  const mm3PerKg = mm3PerKgFor(waterDensityKgM3)
   if (!Number.isFinite(target_kg) || target_kg <= 0) {
     throw new Error(`findDraft0Trim: target_kg must be > 0 (got ${target_kg})`)
   }
@@ -1805,6 +1861,7 @@ export function prepareSolveContext(
     lcg,
     targetLcgX,
     kgMm,
+    mm3PerKg,
     maxTrimDeg,
     fineStepDeg,
     coarseStepDeg,
@@ -1820,6 +1877,7 @@ export function prepareSolveContext(
       targetLcgX,
       pivotZ: bounds.center.z,
       cgZ: lcg.z,
+      mm3PerKg,
     },
     gzFrame: {
       positions: solveMesh,
@@ -1828,6 +1886,7 @@ export function prepareSolveContext(
       centerZ: bounds.center.z,
       targetKg: target_kg,
       kgMm,
+      mm3PerKg,
     },
   }
 }
@@ -1878,7 +1937,7 @@ export function finishSolve(
     pitched.set(solveMesh)
     applyPitchY(pitched, bestRad, targetLcgX, bounds.center.z)
     try {
-      const full = findDraft0Trim(pitched, targetKg, KG_MM, fixedHeelRad)
+      const full = findDraft0Trim(pitched, targetKg, KG_MM, fixedHeelRad, ctx.mm3PerKg)
       const rx = full.lcb.x - targetLcgX
       const rz = full.lcb.z - bounds.center.z
       // The waterplane centroid comes out of the clip in the PITCHED frame, the
@@ -1903,7 +1962,7 @@ export function finishSolve(
   }
 
   if (!bestResult) {
-    const fallback = findDraft0Trim(solveMesh, targetKg, KG_MM, fixedHeelRad)
+    const fallback = findDraft0Trim(solveMesh, targetKg, KG_MM, fixedHeelRad, ctx.mm3PerKg)
     bestResult = {
       ...fallback,
       lcb: { ...fallback.lcb, y: bounds.center.y }, // Force centerline
@@ -2097,7 +2156,13 @@ export function solveTrim(
   // The GZ curve runs on the unpitched solve mesh and does not depend on the
   // winner, so the fleet computes it as a concurrent batch of its own; here it
   // is one call on the same mesh with the same frame.
-  const gzCurve = compute_gz_curve_geometric(ctx.solveMesh, target_kg, ctx.kgMm)
+  const gzCurve = compute_gz_curve_geometric(
+    ctx.solveMesh,
+    target_kg,
+    ctx.kgMm,
+    undefined,
+    ctx.mm3PerKg,
+  )
 
   return finishSolve(ctx, candidates, winner, gzCurve)
 }
