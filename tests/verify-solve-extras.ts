@@ -639,9 +639,13 @@ console.log('=== 9. endTipImmersionDeg does not follow fixedHeelDeg ===')
 // The draft is NOT bit-exact, and must not be expected to be: `findDraft0Trim`
 // brackets a 10 mm window and bisects until it is 0.05 mm wide, so each water
 // reports its waterline inside its own 0.05 mm envelope. That is an ABSOLUTE
-// quantum, so the draft relation below is banded absolutely (0.1 mm = the two
-// envelopes added, in the ratio the 1000/1025 scaling implies) rather than
-// relatively, which would demand precision the bracket never had.
+// quantum, so the draft relation below is banded absolutely rather than
+// relatively, which would demand precision the bracket never had. The worst
+// case of the ratio check is the two envelopes added — 0.05 + 0.05*(1000/1025)
+// = 0.0988 mm — so the band is 0.15 mm: enough headroom that a change to the
+// hull or to the bisection window cannot make it flaky, while a density factor
+// the solver failed to apply is a 2.44% draft error (~1 mm here), still six
+// times outside it and separately caught by the closed-form check above.
 console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) ===')
 {
   const L = 2000
@@ -695,10 +699,10 @@ console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) 
   )
   check(
     'salt draft = fresh draft * rho_fresh/rho_salt',
-    Math.abs(salt.draftMm - fresh.draftMm * DRAFT_RATIO) < 0.1,
+    Math.abs(salt.draftMm - fresh.draftMm * DRAFT_RATIO) < 0.15,
     `${salt.draftMm.toFixed(4)} vs ${(fresh.draftMm * DRAFT_RATIO).toFixed(4)} mm, ` +
       `out by ${Math.abs(salt.draftMm - fresh.draftMm * DRAFT_RATIO).toFixed(4)} mm of the ` +
-      `0.1 mm two-window bound`,
+      `0.15 mm band`,
   )
   check(
     'fresh displacementKg reads the target mass',
@@ -755,7 +759,7 @@ console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) 
 
   check(
     'solveTrim: salt draft is shallower by the density ratio',
-    Math.abs(sSalt.draftMm - sFresh.draftMm * DRAFT_RATIO) < 0.1,
+    Math.abs(sSalt.draftMm - sFresh.draftMm * DRAFT_RATIO) < 0.15,
     `${sSalt.draftMm.toFixed(4)} vs ${(sFresh.draftMm * DRAFT_RATIO).toFixed(4)} mm`,
   )
   check(

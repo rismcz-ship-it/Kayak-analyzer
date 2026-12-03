@@ -1065,7 +1065,8 @@ function waterplaneExtras(
     waterplaneCentroidX,
     waterplaneIyyMm4,
     // TPC = Awp[m²] × ρ[t/m³] / 100, and ρ[t/m³] = 1e6 / mm3PerKg, so the
-    // division is by mm3PerKg — exactly Awp[m²]/100 at the 1e6 fresh default.
+    // density is the whole of the mm3PerKg term and the trailing 100 is the cm
+    // scale — exactly Awp[m²]/100 at the 1e6 fresh default.
     tpcTonnesPerCm: waterplaneAreaMm2 / (mm3PerKg * 100),
   }
 }
