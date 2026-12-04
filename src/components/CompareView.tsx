@@ -10,8 +10,7 @@ import {
   recordConditionLabel,
   type SlotInputs,
 } from '../lib/compare'
-import type { TrimSolveResult } from '../lib/hydrostatics'
-import { DEFAULT_KG_MM } from '../lib/hydrostatics'
+import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
 import {
   HEEL_MAX,
   HEEL_MIN,
@@ -26,6 +25,7 @@ import {
   WEIGHT_MIN,
   weightUsable,
 } from '../lib/inputs'
+import { DEFAULT_SETTINGS, type DefaultConditions } from '../lib/settings'
 import { SlotSolver } from '../lib/slot-solver'
 import CompareDifference from './CompareDifference'
 import CompareGzChart from './CompareGzChart'
@@ -82,6 +82,15 @@ interface CompareViewProps {
    * `rememberMesh`, which also bounds its size.
    */
   meshCache: Map<string, LoadedMesh>
+  /**
+   * The global water setting, for slots that are EMPTY: one following the
+   * setting means a change made while a slot is waiting for its STL is the
+   * water that slot eventually solves at. A slot SHOWING a record keeps the
+   * water its answer came from instead — the record's inputs are a frozen
+   * snapshot, and re-watering them would put a different answer's pose over
+   * them. One rule for both, stated here rather than at each call site.
+   */
+  water: WaterKind
 }
 
 /** What one slot holds: which record it shows, its mesh, and its own solve. */
@@ -125,13 +134,28 @@ const SOLVE_DEBOUNCE_MS = 300
 /** How long a deleted run can be taken back. */
 const UNDO_WINDOW_MS = 8000
 
-function emptySlot(): SlotState {
+/**
+ * A slot with nothing in it, seeded from ONE constructor so a settings
+ * change and a fresh slot can never disagree.
+ *
+ * The water comes from the caller (the global setting), and the three
+ * numbers from Task 2's default bag — a cold boot reads `DEFAULT_SETTINGS`
+ * rather than literals of its own, so there is one list of defaults in the
+ * app. Heel is not in that bag: a new slot is upright.
+ */
+function emptySlot(water: WaterKind, defaults: DefaultConditions): SlotState {
   return {
     recordId: null,
     mesh: null,
     // The documented defaults: they only ever surface through a slot that has
     // no record, and no such slot has numbers to solve.
-    inputs: { weightKg: 75, lcgPctLwl: 52, kgMm: DEFAULT_KG_MM, heelDeg: 0 },
+    inputs: {
+      weightKg: defaults.weightKg,
+      lcgPctLwl: defaults.lcgPctLwl,
+      kgMm: defaults.kgMm,
+      heelDeg: 0,
+      water,
+    },
     live: null,
     liveInputs: null,
     solving: false,
@@ -229,15 +253,15 @@ function useSlotSolve(
   setSlot: Dispatch<SetStateAction<SlotState>>,
   solver: SlotSolver,
 ) {
-  // The four usable inputs, destructured so the effect's captures ARE its
-  // dependency list: depending on `slot.inputs` (a fresh object per edit) or
-  // on the whole object would re-solve on every write, and a progress tick
-  // must never restart the debounce.
+  // The five usable inputs (the water included), destructured so the effect's
+  // captures ARE its dependency list: depending on `slot.inputs` (a fresh
+  // object per edit) or on the whole object would re-solve on every write,
+  // and a progress tick must never restart the debounce.
   const { mesh } = slot
-  const { weightKg, lcgPctLwl, kgMm, heelDeg } = slot.inputs
+  const { weightKg, lcgPctLwl, kgMm, heelDeg, water } = slot.inputs
   useEffect(() => {
     if (!mesh) return
-    const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg }
+    const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg, water }
     // The hull's own gate comes first, exactly as the home flow's does (App
     // checks the open edges before it checks the inputs): an open hull must
     // not reach solveTrim on this path either. The slot stops and says how
@@ -302,9 +326,10 @@ function useSlotSolve(
       clearTimeout(timer)
       solver.cancel()
     }
-    // The four usable inputs, the mesh identity, and the stable setter and
-    // solver are the whole trigger.
-  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, setSlot, solver])
+    // The usable inputs — water included, so an edit to it re-solves at the
+    // slot's own water — the mesh identity, and the stable setter and solver
+    // are the whole trigger.
+  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
 export default function CompareView({
@@ -312,6 +337,7 @@ export default function CompareView({
   onAddRecord,
   onDeleteRecord,
   meshCache,
+  water,
 }: CompareViewProps) {
   /**
    * BOTH slots in ONE piece of state, so the stage's "Swap A / B" is a swap
@@ -319,7 +345,10 @@ export default function CompareView({
    * one after the other, and a re-render in between would show the same hull
    * in both slots.
    */
-  const [slots, setSlots] = useState<[SlotState, SlotState]>(() => [emptySlot(), emptySlot()])
+  const [slots, setSlots] = useState<[SlotState, SlotState]>(() => [
+    emptySlot(water, DEFAULT_SETTINGS.defaults),
+    emptySlot(water, DEFAULT_SETTINGS.defaults),
+  ])
   const [slotA, slotB] = slots
   // One solver per slot, created once: `SlotSolver` spawns no worker until it
   // solves, so an idle Compare tab costs nothing.
@@ -345,6 +374,32 @@ export default function CompareView({
 
   useSlotSolve(slotA, setSlotA, solvers[0])
   useSlotSolve(slotB, setSlotB, solvers[1])
+
+  /**
+   * An empty slot follows the global water setting.
+   *
+   * A settings change made while a slot is waiting for its STL must be the
+   * water that slot eventually solves at, so the change is written straight
+   * into the slot's inputs — and because `useSlotSolve` names the water in
+   * its own dependency list, the existing debounce-and-re-solve does the
+   * rest, with no new mechanism.
+   *
+   * `recordId === null` is the whole of the rule: a slot SHOWING a record
+   * holds that record's own water (its `pickRecord` copy), and dragging it
+   * onto the new setting would pose a different answer's numbers on a hull
+   * solved elsewhere. An empty slot holds no answer, so there is no stale
+   * flag to raise here — there is nothing on screen to be stale against.
+   */
+  useEffect(() => {
+    setSlots(
+      (prev) =>
+        prev.map((slot) =>
+          slot.recordId === null && slot.inputs.water !== water
+            ? { ...slot, inputs: { ...slot.inputs, water } }
+            : slot,
+        ) as [SlotState, SlotState],
+    )
+  }, [water])
 
   // Unmount retires both in-flight solves. The solve effect's own cleanup does
   // the same on every re-run, so this only covers the whole tab going away;
@@ -429,9 +484,11 @@ export default function CompareView({
   /** Empty a slot completely: its record, its hull and its numbers all go. */
   const clearSlot = useCallback(
     (index: 0 | 1) => {
-      setSlot(index, emptySlot())
+      // Re-seeded through the same constructor, at the current global water:
+      // a cleared slot is an empty slot, and empty slots follow the setting.
+      setSlot(index, emptySlot(water, DEFAULT_SETTINGS.defaults))
     },
-    [setSlot],
+    [setSlot, water],
   )
 
   /** Exchange the two slots, hulls and all. */
@@ -465,8 +522,8 @@ export default function CompareView({
   const handleDeleteRecord = (id: string) => {
     const record = roster.find((entry) => entry.id === id) ?? null
     onDeleteRecord(id)
-    if (slotA.recordId === id) setSlotA(emptySlot())
-    if (slotB.recordId === id) setSlotB(emptySlot())
+    if (slotA.recordId === id) setSlotA(emptySlot(water, DEFAULT_SETTINGS.defaults))
+    if (slotB.recordId === id) setSlotB(emptySlot(water, DEFAULT_SETTINGS.defaults))
     if (!record) return
     setDeleted(record)
     if (undoTimer.current) clearTimeout(undoTimer.current)

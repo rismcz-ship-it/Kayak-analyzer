@@ -26,7 +26,9 @@ import {
   finishSolve,
   pickBestTrimAngle,
   prepareSolveContext,
+  RHO_KG_PER_M3,
   solveTrim,
+  WATER_DENSITY_KG_PER_M3,
 } from './hydrostatics'
 import type { SolveRequest, WorkerMessage } from './solver-worker'
 
@@ -89,11 +91,18 @@ const terminateSlots = (slots: readonly WorkerSlot[]): void => {
  * Run today's code path, posting only progress the fleet has not already
  * posted. `alreadyPosted` is 0 whenever the fleet never started, so the normal
  * browser-without-worker case is exactly `solveTrim`'s own progress.
+ *
+ * `waterDensityKgM3` arrives ALREADY MAPPED from `solveInFleet`, which is the
+ * only place `WATER_DENSITY_KG_PER_M3` is read: the two option builds (this one
+ * and the coordinator's) then carry the same density by construction rather
+ * than by each remembering to look it up. A request without a usable water
+ * degrades to fresh water here, exactly as the solver's own default does.
  */
 const serialFallback = (
   req: SolveRequest,
   post: (msg: WorkerMessage) => void,
   alreadyPosted: number,
+  waterDensityKgM3: number = RHO_KG_PER_M3,
 ): TrimSolveResult => {
   const options: SolveTrimOptions = {
     targetLcgPercentFromBow: req.targetLcgPercentFromBow,
@@ -101,6 +110,7 @@ const serialFallback = (
     fixedHeelDeg: req.fixedHeelDeg,
     maxTrimDeg: req.maxTrimDeg,
     trimStepDeg: req.trimStepDeg,
+    waterDensityKgM3,
     onAngle: (info) => {
       if (info.index <= alreadyPosted) return
       post({
@@ -118,6 +128,12 @@ const serialFallback = (
 /**
  * Solve one request, preferring the nested-worker fleet.
  *
+ * The request's water KIND is mapped to a density HERE and nowhere else, then
+ * handed to the one `SolveTrimOptions` build below, to `prepareSolveContext`
+ * (so both frames the workers receive carry the resulting `mm3PerKg`), and to
+ * `serialFallback` on each of its two call sites. One mapping means the
+ * parallel and serial paths can never disagree about which water they are in.
+ *
  * @throws exactly what `solveTrim` throws for the same request. Every worker
  * or dispatch failure is absorbed into the serial fallback; only a real solve
  * failure reaches the caller.
@@ -126,12 +142,14 @@ export async function solveInFleet(
   req: SolveRequest,
   post: (msg: WorkerMessage) => void,
 ): Promise<TrimSolveResult> {
+  const waterDensityKgM3 = WATER_DENSITY_KG_PER_M3[req.water] ?? RHO_KG_PER_M3
   const options: SolveTrimOptions = {
     targetLcgPercentFromBow: req.targetLcgPercentFromBow,
     kgMm: req.kgMm,
     fixedHeelDeg: req.fixedHeelDeg,
     maxTrimDeg: req.maxTrimDeg,
     trimStepDeg: req.trimStepDeg,
+    waterDensityKgM3,
   }
   // Decimate once, on this thread, before any worker exists. A bad weight/KG
   // throws here exactly as it always did: one error message, no progress, no
@@ -141,7 +159,7 @@ export async function solveInFleet(
   const cores = hardwareCores()
   const triangleCount = ctx.solveMesh.length / 9
   if (workerCtor() === null || cores < 2 || triangleCount < MIN_FLEET_TRIANGLES) {
-    return serialFallback(req, post, 0)
+    return serialFallback(req, post, 0, waterDensityKgM3)
   }
 
   const poolSize = Math.min(MAX_FLEET_WORKERS, cores)
@@ -364,7 +382,7 @@ export async function solveInFleet(
     // Any fleet failure — worker runtime, dispatch, or a GZ solve the serial
     // path would itself reject — falls back to today's code path, continuing
     // progress from the last index already posted.
-    return serialFallback(req, post, progressPosted)
+    return serialFallback(req, post, progressPosted, waterDensityKgM3)
   }
 
   const orderedGz: GZPoint[] = []

@@ -190,6 +190,10 @@ export default function SlotPanel({
       : slot.inputs,
     showHeel,
     heelDeg,
+    // Water is not a text field, so it never travels through this form: it
+    // is the slot's own, carried untouched from the record's pick or from
+    // the global setting the empty slot followed.
+    slot.inputs.water,
   )
   /**
    * Is the live answer an answer to THESE conditions? A live result belongs to
@@ -221,6 +225,7 @@ export default function SlotPanel({
           { weightKg: p.weightKg, lcgPctLwl: p.lcgPercent, kgMm: p.kgMm },
           showHeel,
           heelDeg,
+          slot.inputs.water,
         ),
       )
     }
@@ -237,7 +242,7 @@ export default function SlotPanel({
       p.weightKg !== null && p.lcgPercent !== null && p.kgMm !== null
         ? { weightKg: p.weightKg, lcgPctLwl: p.lcgPercent, kgMm: p.kgMm }
         : slot.inputs
-    onInputs(slotConditions(parsedTriple, showHeelNow, heelNow))
+    onInputs(slotConditions(parsedTriple, showHeelNow, heelNow, slot.inputs.water))
   }
 
   /**

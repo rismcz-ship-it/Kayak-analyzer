@@ -113,7 +113,13 @@ function deepEqual(a: unknown, b: unknown): boolean {
 // the suite runs without a solve. The required set is the module's contract;
 // this sample satisfies all of it.
 
-const sampleInputs: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
+const sampleInputs: SlotInputs = {
+  weightKg: 75,
+  lcgPctLwl: 52,
+  kgMm: 280,
+  heelDeg: 0,
+  water: 'fresh',
+}
 
 const sampleResult: TrimSolveResult = {
   trimDeg: 3.6,
@@ -395,6 +401,9 @@ const badEntries: Array<[string, Record<string, unknown>]> = [
   ['inputs with a wrong type', entry({ inputs: { ...sampleInputs, weightKg: '75' } })],
   ['inputs with a null field', entry({ inputs: { ...sampleInputs, weightKg: null } })],
   ['inputs out of range', entry({ inputs: { ...sampleInputs, kgMm: 0 } })],
+  // Water is judged only when present (Task 3's B1 exception), so a key that
+  // IS there must still mean a real kind: 'brine' is not fresh and not salt.
+  ['inputs with a bogus water', entry({ inputs: { ...sampleInputs, water: 'brine' } })],
   ['a missing savedAt', entry({ savedAt: undefined })],
 ]
 for (const [label, bad] of badEntries) {
@@ -405,6 +414,39 @@ for (const [label, bad] of badEntries) {
     JSON.stringify(kept),
   )
 }
+
+// --- water: the one field that may be ABSENT -------------------------------
+// Records written before water became a condition carry the four older keys
+// and no fifth. A REQUIRED `water` would refuse every one of them, so a user's
+// whole roster would read as corrupt on first launch: the exception is that
+// `water` is judged only when present, and the read path normalises the
+// survivor to fresh — the water it was actually solved in, because that was
+// the only water there was. A bogus KEY is still refused (the table above).
+const fourKey = entry({ inputs: { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 } })
+const fourKeyRestored = rosterWith(fourKey)
+check(
+  fourKeyRestored.length === 1,
+  'a four-key record (no water key) still restores',
+  JSON.stringify(fourKeyRestored.length),
+)
+check(
+  fourKeyRestored[0]?.inputs.water === 'fresh',
+  'the read path normalises a water-less record to fresh',
+  JSON.stringify(fourKeyRestored[0]?.inputs.water),
+)
+check(
+  fourKeyRestored[0]?.inputs.weightKg === 75 && fourKeyRestored[0]?.inputs.heelDeg === 0,
+  'the normalisation leaves every other input as stored',
+)
+const saltRestored = rosterWith(
+  entry({ id: 'rec_salt', inputs: { ...sampleInputs, water: 'salt' } }),
+  valid,
+)[0]
+check(
+  saltRestored?.inputs.water === 'salt',
+  'a salt record restores as salt, not re-watered',
+  JSON.stringify(saltRestored?.inputs.water),
+)
 
 // The gate is not over-tight in the other direction either: the one nullable
 // number in the result is null for a hull whose ends never immerse, and that
@@ -450,7 +492,13 @@ for (const [label, field, patch] of boundsLadder) {
 }
 
 // And the in-range edges still build and restore: the gate is not over-tight.
-const edgeInputs: SlotInputs = { weightKg: 20, lcgPctLwl: 100, kgMm: 1000, heelDeg: 30 }
+const edgeInputs: SlotInputs = {
+  weightKg: 20,
+  lcgPctLwl: 100,
+  kgMm: 1000,
+  heelDeg: 30,
+  water: 'fresh',
+}
 const edgeRecord = recordFromSolve('Edges', 'c'.repeat(64), edgeInputs, sampleResult)
 check(
   readRoster(storage({ [COMPARE_STORAGE_KEY]: encodeRoster([edgeRecord]) })).length === 1,
@@ -662,7 +710,7 @@ check(deepEqual(deleteRecord(three, 'rec_third')[1], built2), 'the other records
 
 console.log('\n=== conditionsDiffer ===')
 
-const same = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
+const same = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' as const }
 check(deepEqual(conditionsDiffer(same, sampleInputs), []), 'identical inputs produce no labels')
 check(
   deepEqual(conditionsDiffer(same, { ...same, weightKg: 80 }), ['weight']),
@@ -679,14 +727,18 @@ check(
   'a differing heel is named',
 )
 check(
-  deepEqual(conditionsDiffer(same, { weightKg: 80, lcgPctLwl: 55, kgMm: 300, heelDeg: 10 }), [
-    'weight',
-    'LCG',
-    'KG',
-    'heel',
-  ]),
+  deepEqual(conditionsDiffer(same, { ...same, water: 'salt' }), ['water']),
+  'a differing water is named',
+)
+check(
+  deepEqual(
+    conditionsDiffer(same, { weightKg: 80, lcgPctLwl: 55, kgMm: 300, heelDeg: 10, water: 'salt' }),
+    ['weight', 'LCG', 'KG', 'heel', 'water'],
+  ),
   'differing inputs name every field',
-  JSON.stringify(conditionsDiffer(same, { weightKg: 80, lcgPctLwl: 55, kgMm: 300, heelDeg: 10 })),
+  JSON.stringify(
+    conditionsDiffer(same, { weightKg: 80, lcgPctLwl: 55, kgMm: 300, heelDeg: 10, water: 'salt' }),
+  ),
 )
 // Zero vs a real heel IS a difference: comparing a heeled slot against an
 // upright one at the same weight is exactly the flagship case.
@@ -744,6 +796,23 @@ check(
 check(
   recordFingerprint(runA) !== recordFingerprint(heavier),
   'different conditions are a different fingerprint',
+)
+// Water is a condition, not a preference: the same hull at the same numbers
+// in the other water is a DIFFERENT answer, so it is a second record rather
+// than a de-dup of the first.
+const saltier = recordFromSolve(
+  'Hull',
+  'a'.repeat(64),
+  { ...sampleInputs, water: 'salt' },
+  sampleResult,
+)
+check(
+  recordFingerprint(runA) !== recordFingerprint(saltier),
+  'the same hull at the same numbers in salt is a different fingerprint',
+)
+check(
+  addRosterRecord([runA], saltier).length === 2,
+  'the same hull in the other water is a separate entry',
 )
 
 // The roster functions hand back new containers and never their input.

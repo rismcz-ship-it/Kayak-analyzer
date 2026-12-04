@@ -70,6 +70,7 @@ import {
   displayedName,
   poseIsForeign,
   recordConditionLabel,
+  type SlotInputs,
 } from '../src/lib/compare.js'
 import { differenceStaleNote } from '../src/lib/compare-difference.js'
 import { gzMarks } from '../src/lib/gz-marks.js'
@@ -500,14 +501,37 @@ console.log('\n=== the displayed name is the hull the numbers describe ===')
   // F3: the picker's second line. Two runs of one hull used to render
   // identically, so the conditions are what tells them apart.
   check(
-    recordConditionLabel({ weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }) ===
-      '75 kg · LCG 52% · KG 280 mm',
+    recordConditionLabel({
+      weightKg: 75,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 0,
+      water: 'fresh',
+    }) === '75 kg · LCG 52% · KG 280 mm',
     'the roster label carries the conditions',
   )
   check(
-    recordConditionLabel({ weightKg: 85, lcgPctLwl: 52, kgMm: 280, heelDeg: 10 }) ===
-      '85 kg · LCG 52% · KG 280 mm · heel +10°',
+    recordConditionLabel({
+      weightKg: 85,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 10,
+      water: 'fresh',
+    }) === '85 kg · LCG 52% · KG 280 mm · heel +10°',
     'two runs of one hull differ in their label',
+  )
+  // The water is a condition too, so it joins the label when it is salt: fresh
+  // stays unmarked exactly like heel 0 does, and the clause is what tells two
+  // runs of one hull apart when the water alone changed the answer.
+  check(
+    recordConditionLabel({
+      weightKg: 85,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 10,
+      water: 'salt',
+    }) === '85 kg · LCG 52% · KG 280 mm · heel +10° · in salt water',
+    'a salt run says so in its label',
   )
 }
 
@@ -843,9 +867,9 @@ check(
 // rendered from those two values and nothing else. Slot A has answered at
 // 75 kg and its weight field now reads 90 (the edit); slot B has answered at
 // the conditions it shows.
-const inputs75 = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
-const inputs80 = { weightKg: 80, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
-const inputs90 = { weightKg: 90, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
+const inputs75: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
+const inputs80: SlotInputs = { weightKg: 80, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
+const inputs90: SlotInputs = { weightKg: 90, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
 const slotA = {
   recordId: null,
   mesh: null,

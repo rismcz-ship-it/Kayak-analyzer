@@ -52,20 +52,20 @@ const NUMERIC = { weightKg: 75, lcgPctLwl: 52, kgMm: 280 }
 console.log('Compare slot conditions')
 
 // 1. The toggle owns the applied heel.
-const off = slotConditions(NUMERIC, false, 15)
+const off = slotConditions(NUMERIC, false, 15, 'fresh')
 check(
   off.heelDeg === 0,
   'a leftover slider angle is NOT applied while the toggle is off',
   `heelDeg=${off.heelDeg}`,
 )
-const on = slotConditions(NUMERIC, true, 15)
+const on = slotConditions(NUMERIC, true, 15, 'fresh')
 check(
   on.heelDeg === 15,
   'the slider angle IS applied while the toggle is on',
   `heelDeg=${on.heelDeg}`,
 )
-check(slotConditions(NUMERIC, true, 0).heelDeg === 0, 'the toggle on at 0° applies 0°')
-check(slotConditions(NUMERIC, false, 0).heelDeg === 0, 'the toggle off at 0° applies 0°')
+check(slotConditions(NUMERIC, true, 0, 'fresh').heelDeg === 0, 'the toggle on at 0° applies 0°')
+check(slotConditions(NUMERIC, false, 0, 'fresh').heelDeg === 0, 'the toggle off at 0° applies 0°')
 
 // 2. The numeric fields travel through untouched.
 check(
@@ -76,12 +76,12 @@ check(
 
 // 3. A negative slider value is still the value (the range gate owns it).
 check(
-  slotConditions(NUMERIC, true, -12).heelDeg === -12,
+  slotConditions(NUMERIC, true, -12, 'fresh').heelDeg === -12,
   'a negative slider angle is applied as typed',
 )
 
 // 4. The equality the live claim and the stale flag rest on.
-const base: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 15 }
+const base: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 15, water: 'fresh' }
 check(sameSlotInputs(base, { ...base }), 'identical conditions are the same solve')
 check(
   !sameSlotInputs(base, { ...base, heelDeg: 0 }),
@@ -90,11 +90,12 @@ check(
 check(!sameSlotInputs(base, { ...base, weightKg: 90 }), 'a different weight is a different solve')
 check(!sameSlotInputs(base, { ...base, lcgPctLwl: 50 }), 'a different LCG is a different solve')
 check(!sameSlotInputs(base, { ...base, kgMm: 300 }), 'a different KG is a different solve')
+check(!sameSlotInputs(base, { ...base, water: 'salt' }), 'a different water is a different solve')
 
 // 5. The panel's claim: the live result answers to the conditions it was
 //    solved at, so a slot whose leftover heel is not applied still compares
 //    equal to its own live answer.
-const liveAt = slotConditions(NUMERIC, false, 15)
+const liveAt = slotConditions(NUMERIC, false, 15, 'fresh')
 check(
   sameSlotInputs({ ...liveAt }, { ...liveAt }),
   'a live answer at the applied conditions matches itself',
@@ -118,12 +119,28 @@ check(
 // The toggle-off case the panel used to get wrong: a numeric edit emitted the
 // slider's raw value, so the answer's own conditions carried the leftover.
 check(
-  liveAnswerIsCurrent(slotConditions(NUMERIC, true, 15), slotConditions(NUMERIC, true, 15)),
+  liveAnswerIsCurrent(
+    slotConditions(NUMERIC, true, 15, 'fresh'),
+    slotConditions(NUMERIC, true, 15, 'fresh'),
+  ),
   'a heeled answer matches the same heeled conditions',
 )
 check(
-  !liveAnswerIsCurrent(slotConditions(NUMERIC, true, 15), slotConditions(NUMERIC, false, 15)),
+  !liveAnswerIsCurrent(
+    slotConditions(NUMERIC, true, 15, 'fresh'),
+    slotConditions(NUMERIC, false, 15, 'fresh'),
+  ),
   'a heeled answer does not match the toggle-off (upright) conditions',
+)
+// Water is a condition too: a fresh answer over fresh conditions is live, and
+// changing ONLY the water makes it stale even with every number untouched.
+check(
+  !liveAnswerIsCurrent({ ...base }, { ...base, water: 'salt' }),
+  'a fresh answer does not answer to salt conditions',
+)
+check(
+  !liveAnswerIsCurrent({ ...base, water: 'salt' }, { ...base }),
+  'a salt answer does not answer to fresh conditions',
 )
 
 // 7. `columnIsStale` — the table's "(re-solving)" marker. Two ways to be out
@@ -142,6 +159,10 @@ check(
 check(
   columnIsStale({ ...base }, false, { ...base, heelDeg: 0 }),
   'toggling the heel off after the answer leaves the column stale',
+)
+check(
+  columnIsStale({ ...base }, false, { ...base, water: 'salt' }),
+  'switching the water after the answer leaves the column stale',
 )
 check(!columnIsStale(null, true, base), 'an empty column is never stale, even mid-solve')
 // The two rules are independent: a solve in flight for the SAME conditions is

@@ -19,6 +19,7 @@ import {
 import { fmt } from './lib/format'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
+import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
 import {
   encodeStoredInputs,
   INPUTS_STORAGE_KEY,
@@ -343,6 +344,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               // narrower +-3.5 degrees fallback.
               maxTrimDeg: MAX_TRIM_DEG,
               trimStepDeg: TRIM_STEP_DEG,
+              // The water this run floats in: the density mapping happens once,
+              // inside solveInFleet, and every path shares it.
+              water: settings.water,
             },
             (p) => {
               if (calcToken.current === token) setProgress({ done: p.done, total: p.total })
@@ -370,7 +374,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
                     recordFromSolve(
                       current.fileName,
                       current.sha256Hex,
-                      { weightKg, lcgPctLwl: lcgPercent, kgMm, heelDeg },
+                      { weightKg, lcgPctLwl: lcgPercent, kgMm, heelDeg, water: settings.water },
                       trim,
                     ),
                   )
@@ -411,7 +415,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
         setProgress(null)
       }
     },
-    [addRecord],
+    // settings.water is read inside because this closure hands it to the
+    // worker and to the record's stamp; naming it here keeps a settings
+    // change from being invisible to the next run.
+    [addRecord, settings.water],
   )
 
   const calculateDraft = useCallback(() => {
@@ -427,6 +434,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       return
     }
     const appliedHeel = inputs.showHeelInput ? inputs.heelDeg : 0
+    // The water reaches the solve through `runCalculation` below, which names
+    // it in its own list — so a settings change rebuilds that closure and this
+    // one with it, without this list carrying a term it never reads.
     runCalculation(weightKg, lcgPercent, kgMm, appliedHeel, mesh)
   }, [
     mesh,
@@ -459,7 +469,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   }, [mesh, handleLoaded])
 
   const s = mesh?.stats
-  const maxKg = s ? s.volumeLiters : null
+  // A litre of displaced water carries its own density in kg, so the same
+  // hull's ceiling rises 2.5% in salt — the plan's one allowed app-side
+  // mass conversion, and it goes through the named constant.
+  const maxKg = s ? (s.volumeLiters * WATER_DENSITY_KG_PER_M3[settings.water]) / 1000 : null
   // Largest extent in mm — the Hull section's unit notice reads this.
   const maxDim = s ? Math.max(s.bounds.size.x, s.bounds.size.y, s.bounds.size.z) : 0
 
@@ -467,7 +480,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // nobody should trust. Neither blocks Calculate, per the plan.
   const weightOverCapacity =
     weightKg !== null && maxKg !== null && weightKg > maxKg
-      ? `Heavier than the hull's ${fmt(maxKg)} L volume — it would sink.`
+      ? settings.water === 'fresh'
+        ? `Heavier than the hull's ${fmt(maxKg)} L volume — it would sink.`
+        : `Heavier than the hull's ${fmt(maxKg)} L volume in salt water (ρ ${WATER_DENSITY_KG_PER_M3.salt} kg/m³) — it would sink.`
       : null
   // KG is a height above the keel, so the hull's depth is the only ceiling
   // that means anything, and it is read from this mesh rather than assumed.
@@ -549,6 +564,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             onAddRecord={addRecord}
             onDeleteRecord={removeRecord}
             meshCache={meshCacheRef.current}
+            water={settings.water}
           />
         </div>
       </main>

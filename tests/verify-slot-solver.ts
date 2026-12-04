@@ -173,8 +173,20 @@ const noProgress = () => {}
 // agreeing with a fallback.
 const positionsA = Float32Array.from({ length: 32 }, (_, i) => i)
 const positionsB = Float32Array.from({ length: 32 }, (_, i) => 1000 + i)
-const inputsA: SlotInputs = { weightKg: 75, lcgPctLwl: 47.3, kgMm: 312, heelDeg: -12.5 }
-const inputsB: SlotInputs = { weightKg: 120, lcgPctLwl: 62.9, kgMm: 275, heelDeg: 8.25 }
+const inputsA: SlotInputs = {
+  weightKg: 75,
+  lcgPctLwl: 47.3,
+  kgMm: 312,
+  heelDeg: -12.5,
+  water: 'fresh',
+}
+const inputsB: SlotInputs = {
+  weightKg: 120,
+  lcgPctLwl: 62.9,
+  kgMm: 275,
+  heelDeg: 8.25,
+  water: 'salt',
+}
 
 /** Everything the client posted to one fake worker, as a request-shaped object. */
 const postedRequest = (worker: FakeWorker) =>
@@ -186,6 +198,7 @@ const postedRequest = (worker: FakeWorker) =>
         fixedHeelDeg?: number
         maxTrimDeg?: number
         trimStepDeg?: number
+        water?: string
         positions?: unknown
       }
     | undefined
@@ -229,6 +242,15 @@ const expectMapping = (worker: FakeWorker, inputs: SlotInputs, which: string, st
       ? req.fixedHeelDeg === inputs.heelDeg && req.fixedHeelDeg !== 0
       : req.fixedHeelDeg === inputs.heelDeg,
     String(req.fixedHeelDeg),
+  )
+  // The water the slot's answer came from, verbatim - a record solved in salt
+  // is a different answer, so the request must name the water and not let the
+  // fresh default stand in. The two slots deliberately sit in different waters
+  // so this check cannot pass by matching a constant.
+  check(
+    `${which}: water is the slot water, verbatim`,
+    req.water === inputs.water,
+    String(req.water),
   )
   // The app always asks for the documented ±4.5° / 0.1° sweep; the solver's
   // own fallback is ±3.5°, so a request that dropped these would search a
@@ -396,7 +418,13 @@ const slotE = new SlotSolver()
 // — 0 also happens to be the solver's default, so the equality check must
 // fail for an ABSENT field (undefined !== 0) rather than lean on a
 // "differs from the default" guard.
-const inputsD2: SlotInputs = { weightKg: 82, lcgPctLwl: 50.1, kgMm: 260, heelDeg: 0 }
+const inputsD2: SlotInputs = {
+  weightKg: 82,
+  lcgPctLwl: 50.1,
+  kgMm: 260,
+  heelDeg: 0,
+  water: 'fresh',
+}
 // D1 gets a tick recorder: the only observable side effect of a stale DELIVERY
 // is its progress callback, because a promise settles once and an accepted
 // stale result would leave no trace on it.
@@ -517,7 +545,7 @@ check(
 // property — the __proto__ an import file could carry, or a getter-bearing
 // field — would ride straight into the worker message. The house style asks
 // for a planted case wherever untrusted data can reach a module; this is it.
-console.log('=== 6. the posted request keeps exactly seven keys ===')
+console.log('=== 6. the posted request keeps exactly eight keys ===')
 
 /** The SolveRequest key set, sorted: what every slot must post. */
 const REQUEST_KEYS = [
@@ -528,6 +556,7 @@ const REQUEST_KEYS = [
   'targetKg',
   'targetLcgPercentFromBow',
   'trimStepDeg',
+  'water',
 ].sort()
 const keysEqual = (a: string[], b: string[]) =>
   a.length === b.length && a.every((k, i) => k === b[i])
@@ -550,7 +579,7 @@ const workerJ = lastInstance()
 const reqJ = postedRequest(workerJ)
 
 check(
-  'an earlier request has exactly the seven keys',
+  'an earlier request has exactly the eight keys',
   keysEqual(Object.keys(postedRequest(workerA) ?? {}).sort(), REQUEST_KEYS),
   Object.keys(postedRequest(workerA) ?? {})
     .sort()
@@ -562,7 +591,7 @@ check(
   await settled(stateJ),
 )
 check(
-  'the hostile request has exactly the seven keys',
+  'the hostile request has exactly the eight keys',
   reqJ !== undefined && keysEqual(Object.keys(reqJ).sort(), REQUEST_KEYS),
   reqJ ? Object.keys(reqJ).sort().join(',') : 'nothing',
 )

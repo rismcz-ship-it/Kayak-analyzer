@@ -32,18 +32,28 @@
 
 import { fmt, signed } from './format'
 import type { GzMarks } from './gz-marks'
-import type { GZPoint, TrimSolveResult } from './hydrostatics'
+import type { GZPoint, TrimSolveResult, WaterKind } from './hydrostatics'
 import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
 
-/** One slot's conditions. Heel 0 is upright; + heels the −Y side down. */
+/** One slot's conditions. Heel 0 is upright; + heels the -Y side down. */
 export interface SlotInputs {
   weightKg: number
   /** Longitudinal centre of gravity, % of LWL from the bow. */
   lcgPctLwl: number
-  /** Height of the centre of gravity above the keel, mm — never an absolute Z. */
+  /** Height of the centre of gravity above the keel, mm - never an absolute Z. */
   kgMm: number
   heelDeg: number
+  /**
+   * The water the hull floats in - a CONDITION, like the heel, not a display
+   * preference: salt water floats the same mass shallower, so a record solved
+   * in salt is a DIFFERENT answer from the same run in fresh even at identical
+   * numbers. That is why `sameSlotInputs` compares it, why a record's
+   * fingerprint carries it (two runs of one hull in two waters are two
+   * records), and why a slot showing a record keeps the record's own water
+   * rather than adopting the global setting.
+   */
+  water: WaterKind
 }
 
 /** The three numeric conditions a slot's form holds; the heel rule is separate. */
@@ -54,8 +64,8 @@ export interface SlotNumericInputs {
 }
 
 /**
- * The conditions a slot actually SOLVES at: the numeric fields as typed, plus
- * the APPLIED heel.
+ * The conditions a slot actually SOLVES at: the numeric fields as typed, the
+ * APPLIED heel, and the water the slot is floating in.
  *
  * The heel slider and its toggle are two different things, and the home tab
  * (`App.tsx`) has always applied the rule `showHeelInput ? inputs.heelDeg : 0`
@@ -65,13 +75,19 @@ export interface SlotNumericInputs {
  * so editing the weight with the toggle off silently re-applied an angle the
  * panel said was not applied, and the slot then solved heeled while the UI
  * claimed upright.
+ *
+ * `water` is the FOURTH, TRAILING parameter and is carried through untouched:
+ * it is a condition the panel never derives (a slot's water comes from the
+ * record it shows, or from the global setting while the slot is empty), so the
+ * rule here is "put it on the set", exactly like the numeric fields.
  */
 export function slotConditions(
   numeric: SlotNumericInputs,
   showHeel: boolean,
   heelDeg: number,
+  water: WaterKind,
 ): SlotInputs {
-  return { ...numeric, heelDeg: showHeel ? heelDeg : 0 }
+  return { ...numeric, heelDeg: showHeel ? heelDeg : 0, water }
 }
 
 /**
@@ -82,13 +98,19 @@ export function slotConditions(
  * marker are both derived from this pair: the result's own conditions against
  * the ones now on screen. Comparing the fields being typed into instead would
  * let a stale answer describe itself as current.
+ *
+ * Water is compared like the heel: it changes the answer (a denser water
+ * floats the same mass shallower), so an answer solved in fresh is NOT an
+ * answer to the same conditions in salt, and the Live claim and the stale
+ * marker must both move when only it changes.
  */
 export function sameSlotInputs(a: SlotInputs, b: SlotInputs): boolean {
   return (
     a.weightKg === b.weightKg &&
     a.lcgPctLwl === b.lcgPctLwl &&
     a.kgMm === b.kgMm &&
-    a.heelDeg === b.heelDeg
+    a.heelDeg === b.heelDeg &&
+    a.water === b.water
   )
 }
 
@@ -384,7 +406,20 @@ export function readRoster(read: StorageReader): RunRecord[] {
   // Frozen on the way in, like a created record, and capped like one: a
   // hand-edited or older oversized roster must not restore more than the
   // write path would keep.
-  return parsed.filter(isRunRecord).slice(0, ROSTER_LIMIT).map(freezeRecord)
+  //
+  // A record stored before water became a condition arrives with no `water`
+  // key; `isSlotInputs` lets it through on purpose, and it is normalised to
+  // fresh here — its solve was a fresh-water solve, because that was the only
+  // water there was.
+  return parsed
+    .filter(isRunRecord)
+    .slice(0, ROSTER_LIMIT)
+    .map((r) =>
+      freezeRecord({
+        ...r,
+        inputs: { ...r.inputs, water: r.inputs.water ?? 'fresh' },
+      }),
+    )
 }
 
 /**
@@ -450,10 +485,16 @@ export function rosterWriteRisk(
  * (same name, same six hash characters), so a slot's pick could not be told
  * apart from its sibling and choosing the wrong one silently changed the
  * comparison. The conditions are what actually differ between them.
+ *
+ * Water joins them as a suffix, and only when it is salt: fresh is the default
+ * everywhere, so marking it would append a clause every fresh record repeats
+ * and none of them needs. "in salt water" is what tells the same hull at the
+ * same numbers apart when the water alone changed the answer.
  */
 export function recordConditionLabel(inputs: SlotInputs): string {
   const heel = inputs.heelDeg === 0 ? '' : ` · heel ${signed(inputs.heelDeg, 0)}°`
-  return `${fmt(inputs.weightKg)} kg · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${fmt(inputs.kgMm)} mm${heel}`
+  const water = inputs.water === 'fresh' ? '' : ' · in salt water'
+  return `${fmt(inputs.weightKg)} kg · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${fmt(inputs.kgMm)} mm${heel}${water}`
 }
 
 /**
@@ -469,6 +510,7 @@ export function conditionsDiffer(a: SlotInputs, b: SlotInputs): string[] {
   if (a.lcgPctLwl !== b.lcgPctLwl) labels.push('LCG')
   if (a.kgMm !== b.kgMm) labels.push('KG')
   if (a.heelDeg !== b.heelDeg) labels.push('heel')
+  if (a.water !== b.water) labels.push('water')
   return labels
 }
 
@@ -704,7 +746,14 @@ function isVec3(value: unknown): boolean {
   )
 }
 
-/** The slot's conditions, judged by the same predicates as the form. */
+/**
+ * The slot's conditions, judged by the same predicates as the form.
+ *
+ * `water` is the one judged only when present: records written before water
+ * became a condition carry no such key, and the restore path normalises those
+ * to fresh rather than dropping a run the user still expects to see. A key
+ * that IS present must be a real kind.
+ */
 function isSlotInputs(value: unknown): value is SlotInputs {
   if (typeof value !== 'object' || value === null) return false
   const v = value as Record<string, unknown>
@@ -720,7 +769,8 @@ function isSlotInputs(value: unknown): value is SlotInputs {
     kgUsable(v.kgMm) &&
     typeof v.heelDeg === 'number' &&
     Number.isFinite(v.heelDeg) &&
-    heelUsable(v.heelDeg)
+    heelUsable(v.heelDeg) &&
+    (!('water' in v) || v.water === 'fresh' || v.water === 'salt')
   )
 }
 
