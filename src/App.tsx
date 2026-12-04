@@ -482,7 +482,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     weightKg !== null && maxKg !== null && weightKg > maxKg
       ? settings.water === 'fresh'
         ? `Heavier than the hull's ${fmt(maxKg)} L volume — it would sink.`
-        : `Heavier than the hull's ${fmt(maxKg)} L volume in salt water (ρ ${WATER_DENSITY_KG_PER_M3.salt} kg/m³) — it would sink.`
+        : `Heavier than the hull's ${fmt(maxKg)} kg capacity in salt water (ρ ${WATER_DENSITY_KG_PER_M3.salt} kg/m³) — it would sink.`
       : null
   // KG is a height above the keel, so the hull's depth is the only ceiling
   // that means anything, and it is read from this mesh rather than assumed.

@@ -533,6 +533,19 @@ console.log('\n=== the displayed name is the hull the numbers describe ===')
     }) === '85 kg · LCG 52% · KG 280 mm · heel +10° · in salt water',
     'a salt run says so in its label',
   )
+  // And a record written before water became a condition carries no water key
+  // at all. The roster's restore path normalises those to fresh, but this
+  // function is exported on its own, so a missing key must not read as the
+  // denser water — the label is what a user reads the answer's conditions from.
+  check(
+    recordConditionLabel({
+      weightKg: 75,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 0,
+    } as unknown as SlotInputs) === '75 kg · LCG 52% · KG 280 mm',
+    'a water-less record labels as fresh',
+  )
 }
 
 // --- 4. the Difference block's stale note -------------------------------------

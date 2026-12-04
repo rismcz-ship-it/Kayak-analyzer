@@ -36,16 +36,16 @@ import type { GZPoint, TrimSolveResult, WaterKind } from './hydrostatics'
 import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
 
-/** One slot's conditions. Heel 0 is upright; + heels the -Y side down. */
+/** One slot's conditions. Heel 0 is upright; + heels the −Y side down. */
 export interface SlotInputs {
   weightKg: number
   /** Longitudinal centre of gravity, % of LWL from the bow. */
   lcgPctLwl: number
-  /** Height of the centre of gravity above the keel, mm - never an absolute Z. */
+  /** Height of the centre of gravity above the keel, mm — never an absolute Z. */
   kgMm: number
   heelDeg: number
   /**
-   * The water the hull floats in - a CONDITION, like the heel, not a display
+   * The water the hull floats in — a CONDITION, like the heel, not a display
    * preference: salt water floats the same mass shallower, so a record solved
    * in salt is a DIFFERENT answer from the same run in fresh even at identical
    * numbers. That is why `sameSlotInputs` compares it, why a record's
@@ -493,7 +493,10 @@ export function rosterWriteRisk(
  */
 export function recordConditionLabel(inputs: SlotInputs): string {
   const heel = inputs.heelDeg === 0 ? '' : ` · heel ${signed(inputs.heelDeg, 0)}°`
-  const water = inputs.water === 'fresh' ? '' : ' · in salt water'
+  // Only an explicit 'salt' is marked. The roster's restore path normalises a
+  // water-less record to fresh, but this function is exported and must not
+  // read a missing key as the denser water.
+  const water = inputs.water === 'salt' ? ' · in salt water' : ''
   return `${fmt(inputs.weightKg)} kg · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${fmt(inputs.kgMm)} mm${heel}${water}`
 }
 
