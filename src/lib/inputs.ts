@@ -23,10 +23,21 @@
  * Node with no browser shims. The constant stays in `hydrostatics.ts` because
  * that is where `AGENTS.md` puts the KG default, and the alternative is a
  * second copy of it free to drift from the one the solver uses.
+ *
+ * Units enter here, at the parse edge, and only here: the FORM may be typed in
+ * kilograms or pounds and the STORAGE is always kg/mm, so the conversion lives
+ * between the field string and the shared predicate rather than beside it. The
+ * predicates keep judging kg and mm — one gate, one set of bounds — and
+ * `respellInputFields` is the single place a typed value changes unit, which
+ * is why switching units can never move a stored number or fire the Compare
+ * tab's out-of-date flag: a re-spelled field parses to the same value it
+ * parsed to before.
  */
 import { fmt } from './format'
 import type { ScaleAdvice } from './geometry'
 import { DEFAULT_KG_MM } from './hydrostatics'
+import type { DefaultConditions, UnitSystem } from './settings'
+import { lengthMm, lengthMmFrom, lengthMmTo, massKgFrom, massKgTo } from './units'
 
 /**
  * Bounds for the three numeric inputs. Outside them there is no honest answer
@@ -136,16 +147,124 @@ export const heelUsable = (value: number): boolean => inRange(value, HEEL_MIN, H
 export const kgUsable = (value: number): boolean => value > KG_MIN && value <= KG_MAX
 
 /** One field: either a number the solver can consume, or why it cannot. */
+function judgeField(
+  value: number | null,
+  usable: (value: number) => boolean,
+  notANumber: string,
+  outOfRange: string,
+): { value: number | null; error: string | null } {
+  if (value === null) return { value: null, error: notANumber }
+  if (!usable(value)) return { value: null, error: outOfRange }
+  return { value, error: null }
+}
+
+/** One field read straight off its string, in the unit the module keeps. */
 function parseField(
   raw: string,
   usable: (value: number) => boolean,
   notANumber: string,
   outOfRange: string,
 ): { value: number | null; error: string | null } {
-  const value = toNumber(raw)
-  if (value === null) return { value: null, error: notANumber }
-  if (!usable(value)) return { value: null, error: outOfRange }
-  return { value, error: null }
+  return judgeField(toNumber(raw), usable, notANumber, outOfRange)
+}
+
+/**
+ * A bound spelled the way the user would type it in the session's own unit —
+ * the range clause of an out-of-range message. The conversion is the named
+ * helper's, so a band can only be wrong if the factor is; the ROUNDING is per
+ * band and stated where the band is written, because the metric originals are
+ * whole numbers and a converted whole bound reads as a whole one.
+ *
+ * Metric keeps the raw number the bounds are written in rather than going
+ * through `fmt`: `fmt` groups thousands, and "1,000 mm" is neither the string
+ * the suite pins nor the one worth reading under an error.
+ */
+function boundText(
+  native: number,
+  units: UnitSystem,
+  toDisplay: (v: number, u: UnitSystem) => number,
+  digits: number,
+): string {
+  return units === 'imperial' ? fmt(toDisplay(native, units), digits) : String(native)
+}
+
+/**
+ * The three range clauses of the out-of-range messages, spelled in the
+ * session's own unit.
+ *
+ * One source for the two surfaces that quote a band: the form's own
+ * `parseInputs` below, and `CompareView`'s `inputsProblem`, which gates a slot
+ * on exactly the same rules. Two copies of "Target weight must be 44–441 lb."
+ * would be two bounds free to drift apart, and the labels are spelled here
+ * beside the numbers they belong to rather than read off `units.ts`, whose
+ * whole export surface is pinned by its suite — these strings are display,
+ * never arithmetic.
+ *
+ * Metric keeps the raw number the bounds are written in rather than going
+ * through `fmt`: `fmt` groups thousands, and "1,000 mm" is neither the string
+ * the suite pins nor the one worth reading under an error.
+ */
+export function rangeClauses(units: UnitSystem = 'metric'): {
+  weight: string
+  lcg: string
+  kg: string
+} {
+  const massUnit = units === 'imperial' ? 'lb' : 'kg'
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
+  return {
+    // Whole pounds: the weight band a paddler reads, and the one the range
+    // clause is quoted in.
+    weight: `Target weight must be ${boundText(WEIGHT_MIN, units, massKgTo, 0)}–${boundText(WEIGHT_MAX, units, massKgTo, 0)} ${massUnit}.`,
+    lcg: `LCG must be ${LCG_MIN}–${LCG_MAX} %.`,
+    // Hundredths of an inch: the KG band keeps a decimal because 1000 mm is
+    // 39.4 in, and a whole-inch ceiling would quietly lose the top of the range.
+    kg: `KG must be above ${boundText(KG_MIN, units, lengthMmTo, 1)} ${lengthUnit} and at most ${boundText(KG_MAX, units, lengthMmTo, 1)} ${lengthUnit}.`,
+  }
+}
+
+/**
+ * Re-spell the three field strings in another unit — the ONLY place a typed
+ * value changes unit, and the reason a units switch can never silently solve
+ * at different conditions: the re-spelled field parses to the same value it
+ * parsed to before.
+ *
+ * A COMPLETE, VALID field converts through the round trip `*From` → `*To`: the
+ * number the user typed is read in the unit it was typed in, then written back
+ * in the new one, so a 75 kg field leaves as "165.3" and returns as 74.8 —
+ * lossy by design, because the display rounding is not the stored value.
+ * Anything else passes through BYTE IDENTICAL: a partial ("7"), an unparseable
+ * ("abc"), an empty field, or a number the shared predicate rejects. Rewriting
+ * "1" into "0.5" while someone types "165" destroys the input to preserve a
+ * value that is not there yet, and the fields are judged independently so one
+ * bad field never blocks the other two.
+ *
+ * LCG is a percentage in both systems and is returned untouched, and metric →
+ * metric is the identity, so a session that never switches units gets exactly
+ * the strings it had.
+ */
+export function respellInputFields(
+  fields: NumericInputs,
+  from: UnitSystem,
+  to: UnitSystem,
+): NumericInputs {
+  if (from === to) return fields
+  const respellOne = (
+    raw: string,
+    usable: (value: number) => boolean,
+    fromDisplay: (v: number, u: UnitSystem) => number,
+    toDisplay: (v: number, u: UnitSystem) => number,
+  ): string => {
+    const typed = toNumber(raw)
+    if (typed === null) return raw
+    const native = fromDisplay(typed, from)
+    if (!usable(native)) return raw
+    return fmt(toDisplay(native, to), 1)
+  }
+  return {
+    weightInput: respellOne(fields.weightInput, weightUsable, massKgFrom, massKgTo),
+    lcgInput: fields.lcgInput,
+    kgInput: respellOne(fields.kgInput, kgUsable, lengthMmFrom, lengthMmTo),
+  }
 }
 
 /**
@@ -155,25 +274,34 @@ function parseField(
  * button's state and the run cannot disagree about what is valid. Each field
  * is judged on its own, so a cleared weight neither blanks the KG nor hides
  * the warning about it.
+ *
+ * The field may be TYPED in either unit system: the number the user typed is
+ * converted into the module's own (kg / mm) BEFORE the shared predicate
+ * judges it, so the bounds stay in kilograms and there is still exactly one
+ * gate. Only the parse moves — which is what lets an imperial session be
+ * nothing but a different spelling of the same solve, and why the default
+ * `'metric'` keeps every metric assertion valid with no edit at all.
  */
-export function parseInputs(fields: NumericInputs): ParsedInputs {
-  const weight = parseField(
-    fields.weightInput,
+export function parseInputs(fields: NumericInputs, units: UnitSystem = 'metric'): ParsedInputs {
+  const typed = (raw: string, fromDisplay: (v: number, u: UnitSystem) => number): number | null => {
+    const value = toNumber(raw)
+    return value === null ? null : fromDisplay(value, units)
+  }
+  // The bands, converted and spelled by the one function both gates read, so
+  // a slot's out-of-range message and the form's cannot quote two ranges.
+  const clauses = rangeClauses(units)
+  const weight = judgeField(
+    typed(fields.weightInput, massKgFrom),
     weightUsable,
     'Target weight: enter a number.',
-    `Target weight must be ${WEIGHT_MIN}–${WEIGHT_MAX} kg.`,
+    clauses.weight,
   )
-  const lcg = parseField(
-    fields.lcgInput,
-    lcgUsable,
-    'LCG: enter a number.',
-    `LCG must be ${LCG_MIN}–${LCG_MAX} %.`,
-  )
-  const kg = parseField(
-    fields.kgInput,
+  const lcg = parseField(fields.lcgInput, lcgUsable, 'LCG: enter a number.', clauses.lcg)
+  const kg = judgeField(
+    typed(fields.kgInput, lengthMmFrom),
     kgUsable,
     'KG: enter a number.',
-    `KG must be above ${KG_MIN} mm and at most ${KG_MAX} mm.`,
+    clauses.kg,
   )
   return {
     weightKg: weight.value,
@@ -193,8 +321,19 @@ export function parseInputs(fields: NumericInputs): ParsedInputs {
  * A stored value the current rules reject is not better than the default, and
  * a note written into the browser's storage must never stop the app from
  * booting.
+ *
+ * The storage stays in kg/mm exactly as it always was: what is re-spelled is
+ * the three FIELD STRINGS, so an imperial session reads the very same stored
+ * numbers as pounds and inches. The per-field fallbacks are passed in rather
+ * than written here — the settings' default conditions are the values a first
+ * run (and an empty Compare slot) starts from, and a second copy of them in
+ * this module would be free to drift from the one the settings tab edits.
  */
-export function readStoredInputs(read: StorageReader): InputFields {
+export function readStoredInputs(
+  read: StorageReader,
+  defaults: Partial<DefaultConditions> = {},
+  units: UnitSystem = 'metric',
+): InputFields {
   let stored: Record<string, unknown> = {}
   try {
     const raw = read(INPUTS_STORAGE_KEY)
@@ -212,14 +351,16 @@ export function readStoredInputs(read: StorageReader): InputFields {
     const value = stored[key]
     return typeof value === 'number' && Number.isFinite(value) && usable(value) ? value : fallback
   }
-  const weightKg = numIn('weightKg', weightUsable, 75)
-  const lcgPercent = numIn('lcgPercent', lcgUsable, 52)
-  const kgMm = numIn('kgMm', kgUsable, DEFAULT_KG_MM)
+  const weightKg = numIn('weightKg', weightUsable, defaults.weightKg ?? 75)
+  const lcgPercent = numIn('lcgPercent', lcgUsable, defaults.lcgPctLwl ?? 52)
+  const kgMm = numIn('kgMm', kgUsable, defaults.kgMm ?? DEFAULT_KG_MM)
   const heelDeg = numIn('heelDeg', heelUsable, 0)
   return {
-    weightInput: String(weightKg),
-    lcgInput: String(lcgPercent),
-    kgInput: String(kgMm),
+    // The display of the restored number, in the session's own unit and with
+    // the readout's own rounding — which for metric is the number itself.
+    weightInput: fmt(massKgTo(weightKg, units), 1),
+    lcgInput: fmt(lcgPercent, 1),
+    kgInput: fmt(lengthMmTo(kgMm, units), 1),
     heelDeg,
     // A non-zero heel only exists because the toggle was on when it was
     // saved. Restoring it in the off state would silently not apply it.
@@ -252,9 +393,20 @@ export function encodeStoredInputs(fields: PersistableInputs): string | null {
  * Deliberately reports the extent in the file's own units rather than naming a
  * unit the app cannot know: an inch-authored hull (120 units) is caught by the
  * same rule as a metres-authored one, and printing "120.00 m" would state a
- * false magnitude.
+ * false magnitude. Two of the three bands therefore do NOT convert — the
+ * first two say so in their own words, and respelling their "2.34" into
+ * inches would read as a length the file may not even be in.
+ *
+ * Only the last band converts, and it is the one case where the number IS
+ * known to be millimetres: the mesh passed the 10 m check in mm, so the app
+ * has already concluded the STL is mm, and a session reading inches is entitled
+ * to see "472.4 in" rather than a millimetre figure it asked not to be shown.
  */
-export function scaleNotice(advice: ScaleAdvice, maxDim: number): string {
+export function scaleNotice(
+  advice: ScaleAdvice,
+  maxDim: number,
+  units: UnitSystem = 'metric',
+): string {
   if (advice.kind === 'metres') {
     return (
       `Largest axis ${fmt(maxDim, 2)} in the file's own units — a kayak is thousands of mm ` +
@@ -270,7 +422,7 @@ export function scaleNotice(advice: ScaleAdvice, maxDim: number): string {
     )
   }
   return (
-    `Largest axis ${fmt(maxDim)} mm — larger than 10 m. Check the STL's units; the app ` +
+    `Largest axis ${lengthMm(maxDim, units)} — larger than 10 m. Check the STL's units; the app ` +
     'assumes mm.'
   )
 }

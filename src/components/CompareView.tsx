@@ -15,23 +15,19 @@ import {
   HEEL_MAX,
   HEEL_MIN,
   heelUsable,
-  KG_MAX,
-  KG_MIN,
   kgUsable,
-  LCG_MAX,
-  LCG_MIN,
   lcgUsable,
-  WEIGHT_MAX,
-  WEIGHT_MIN,
+  rangeClauses,
   weightUsable,
 } from '../lib/inputs'
-import { DEFAULT_SETTINGS, type DefaultConditions } from '../lib/settings'
+import { DEFAULT_SETTINGS, type DefaultConditions, type UnitSystem } from '../lib/settings'
 import { SlotSolver } from '../lib/slot-solver'
 import CompareDifference from './CompareDifference'
 import CompareGzChart from './CompareGzChart'
 import CompareStage from './CompareStage'
 import CompareTable, { type CompareColumn } from './CompareTable'
 import SlotPanel from './SlotPanel'
+import { useUnits } from './UnitsProvider'
 import { type LoadedMesh, rememberMesh } from './Upload'
 import { SLOT_COLORS } from './Viewer3D'
 
@@ -176,13 +172,15 @@ function slotColorHex(index: 0 | 1): string {
 
 /**
  * The form's own gate, reused so a slot can never re-solve at a value the home
- * tab's Calculate button would refuse. The messages are the `parseInputs`
- * strings, so the two surfaces cannot disagree about the rules.
+ * tab's Calculate button would refuse. The messages ARE `parseInputs`'s own
+ * range clauses, read through `rangeClauses` so the two surfaces cannot
+ * disagree about the rules or about the unit they quote them in.
  */
-function inputsProblem(inputs: SlotInputs): string | null {
-  if (!weightUsable(inputs.weightKg)) return `Target weight must be ${WEIGHT_MIN}–${WEIGHT_MAX} kg.`
-  if (!lcgUsable(inputs.lcgPctLwl)) return `LCG must be ${LCG_MIN}–${LCG_MAX} %.`
-  if (!kgUsable(inputs.kgMm)) return `KG must be above ${KG_MIN} mm and at most ${KG_MAX} mm.`
+function inputsProblem(inputs: SlotInputs, units: UnitSystem): string | null {
+  const clauses = rangeClauses(units)
+  if (!weightUsable(inputs.weightKg)) return clauses.weight
+  if (!lcgUsable(inputs.lcgPctLwl)) return clauses.lcg
+  if (!kgUsable(inputs.kgMm)) return clauses.kg
   if (!heelUsable(inputs.heelDeg)) return `Heel must be ${HEEL_MIN}–${HEEL_MAX}°.`
   return null
 }
@@ -252,6 +250,7 @@ function useSlotSolve(
   slot: SlotState,
   setSlot: Dispatch<SetStateAction<SlotState>>,
   solver: SlotSolver,
+  units: UnitSystem,
 ) {
   // The five usable inputs (the water included), destructured so the effect's
   // captures ARE its dependency list: depending on `slot.inputs` (a fresh
@@ -268,7 +267,7 @@ function useSlotSolve(
     // many edges are open, keeping the record's snapshot on screen rather
     // than a clipped hull the solver could not close.
     const problem = mesh.stats.watertight.watertight
-      ? inputsProblem(conditions)
+      ? inputsProblem(conditions, units)
       : `${mesh.stats.watertight.openEdgeCount} open edges — the solver needs a closed hull.`
     if (problem !== null) {
       setSlot((prev) =>
@@ -328,8 +327,11 @@ function useSlotSolve(
     }
     // The usable inputs — water included, so an edit to it re-solves at the
     // slot's own water — the mesh identity, and the stable setter and solver
-    // are the whole trigger.
-  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
+    // are the whole trigger. `units` is in the list because the messages the
+    // slot shows quote a band in the session's own unit: switching units
+    // re-spells the message, and nothing else moves (a re-spelling is not a
+    // condition change, so no out-of-date flag rides along).
+  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver, units])
 }
 
 export default function CompareView({
@@ -372,8 +374,15 @@ export default function CompareView({
   // Analyze tab.
   const [tableOpen, setTableOpen] = useState(false)
 
-  useSlotSolve(slotA, setSlotA, solvers[0])
-  useSlotSolve(slotB, setSlotB, solvers[1])
+  // The session's unit, for the three strings that spell a quantity out: a
+  // slot's field labels, the roster's condition labels, and the out-of-band
+  // messages a slot's solve shows. It is a re-spelling throughout - the slot
+  // inputs it labels are unit-free (kg / mm / %), so switching units renames
+  // what is on screen and changes nothing it answers to.
+  const { units } = useUnits()
+
+  useSlotSolve(slotA, setSlotA, solvers[0], units)
+  useSlotSolve(slotB, setSlotB, solvers[1], units)
 
   /**
    * An empty slot follows the global water setting.
@@ -629,7 +638,7 @@ export default function CompareView({
           <p className="mb-2 text-[11px] font-medium text-ink-3">Conditions</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SlotPanel
-              key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}`}
+              key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}#${units}`}
               label="A"
               slot={slotA}
               record={recordA}
@@ -639,7 +648,7 @@ export default function CompareView({
               onClearSlot={() => clearSlot(0)}
             />
             <SlotPanel
-              key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}`}
+              key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}#${units}`}
               label="B"
               slot={slotB}
               record={recordB}
@@ -695,7 +704,8 @@ export default function CompareView({
                         >
                           <span className="block truncate text-ink-2">{entry.name}</span>
                           <span className="block truncate font-mono text-[11px] text-ink-3">
-                            {recordConditionLabel(entry.inputs)} · {entry.modelHash.slice(0, 6)}
+                            {recordConditionLabel(entry.inputs, units)} ·{' '}
+                            {entry.modelHash.slice(0, 6)}
                           </span>
                         </span>
                         {([0, 1] as const).map((index) => (
@@ -703,8 +713,8 @@ export default function CompareView({
                             key={index}
                             type="button"
                             onClick={() => pickRecord(index, entry)}
-                            aria-label={`Load ${entry.name} (${recordConditionLabel(entry.inputs)}) into slot ${index === 0 ? 'A' : 'B'}`}
-                            title={`Load ${entry.name} - ${recordConditionLabel(entry.inputs)} - into slot ${index === 0 ? 'A' : 'B'}`}
+                            aria-label={`Load ${entry.name} (${recordConditionLabel(entry.inputs, units)}) into slot ${index === 0 ? 'A' : 'B'}`}
+                            title={`Load ${entry.name} - ${recordConditionLabel(entry.inputs, units)} - into slot ${index === 0 ? 'A' : 'B'}`}
                             className="rounded px-2 py-1 text-[11px] font-bold text-accent-ink"
                             style={{ backgroundColor: slotColorHex(index) }}
                           >
@@ -714,8 +724,8 @@ export default function CompareView({
                         <button
                           type="button"
                           onClick={() => handleDeleteRecord(entry.id)}
-                          aria-label={`Delete ${entry.name} (${recordConditionLabel(entry.inputs)})`}
-                          title={`Delete ${entry.name} - ${recordConditionLabel(entry.inputs)}`}
+                          aria-label={`Delete ${entry.name} (${recordConditionLabel(entry.inputs, units)})`}
+                          title={`Delete ${entry.name} - ${recordConditionLabel(entry.inputs, units)}`}
                           className="rounded px-1 text-ink-3 transition-colors hover:text-bad active:scale-[0.98]"
                         >
                           ✕

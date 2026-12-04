@@ -546,6 +546,25 @@ console.log('\n=== the displayed name is the hull the numbers describe ===')
     } as unknown as SlotInputs) === '75 kg · LCG 52% · KG 280 mm',
     'a water-less record labels as fresh',
   )
+  // The unit is a SPELLING of the stored snapshot, never a condition: the record
+  // keeps kg/mm and the label re-reads it in the session's unit — whole pounds,
+  // hundredths of an inch — while LCG stays a percentage in both, the separator
+  // stays the middle dot, and the metric spellings above are unchanged. A
+  // session that switches to imperial must not re-render one hull's conditions
+  // as if they were another run's.
+  check(
+    recordConditionLabel(
+      {
+        weightKg: 75,
+        lcgPctLwl: 52,
+        kgMm: 280,
+        heelDeg: 0,
+        water: 'fresh',
+      },
+      'imperial',
+    ) === '165 lb · LCG 52% · KG 11.02 in',
+    'an imperial session re-spells the same label',
+  )
 }
 
 // --- 4. the Difference block's stale note -------------------------------------

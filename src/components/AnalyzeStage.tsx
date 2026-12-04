@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { fmt } from '../lib/format'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh, type UploadHandle } from './Upload'
 import Viewer3D from './Viewer3D'
 
@@ -27,6 +27,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
     error: null,
   })
   const s = mesh?.stats
+  const { lengthMm, volumeLiters } = useUnits()
 
   return (
     <section className="flex h-[45vh] min-h-0 flex-none flex-col overflow-hidden lg:h-auto lg:flex-1">
@@ -56,7 +57,8 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
               {mesh.fileName}
             </span>
             <span className="hidden shrink-0 sm:inline">
-              {fmt(s.bounds.size.x)} × {fmt(s.bounds.size.y)} × {fmt(s.bounds.size.z)} mm
+              {lengthMm(s.bounds.size.x)} × {lengthMm(s.bounds.size.y)} ×{' '}
+              {lengthMm(s.bounds.size.z)}
             </span>
             {/*
               The hull's own volume, beside the dimensions that describe it -
@@ -65,7 +67,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
               not the water it displaces at the solved draft (that is the
               target weight by definition, 1 kg being 1 L).
             */}
-            <span className="hidden shrink-0 sm:inline">{fmt(s.volumeLiters)} L</span>
+            <span className="hidden shrink-0 sm:inline">{volumeLiters(s.volumeLiters)}</span>
             {s.watertight.watertight ? (
               <span className="inline-flex shrink-0 items-center gap-1.5">
                 <i className="h-1.5 w-1.5 rounded-full bg-good" />

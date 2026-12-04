@@ -2,7 +2,9 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { fmt, signed } from '../lib/format'
 import { endTipWetsBeforeVanishing, gzMarks } from '../lib/gz-marks'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { lengthMmTo } from '../lib/units'
 import GzChart from './GzChart'
+import { useUnits } from './UnitsProvider'
 import type { LoadedMesh } from './Upload'
 
 interface ResultsPanelProps {
@@ -105,9 +107,12 @@ function Note({ tone = 'warn', children }: { tone?: 'warn' | 'bad'; children: Re
  * curve. It is a placeholder, not a result, so it carries no numbers.
  */
 function EmptyChart() {
+  const { units } = useUnits()
   return (
     <div className="relative h-[150px] rounded-lg border border-dashed border-line-2 bg-white/[0.01]">
-      <span className="absolute left-3 top-2 text-[11px] text-ink-3">GZ (mm)</span>
+      <span className="absolute left-3 top-2 text-[11px] text-ink-3">
+        GZ ({units === 'imperial' ? 'in' : 'mm'})
+      </span>
       <div className="absolute inset-x-3 bottom-2 flex justify-between border-t border-line-2 pt-1 text-[11px] text-ink-3">
         <span>0</span>
         <span>15°</span>
@@ -152,6 +157,17 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
   }, [showAll])
 
   const marks = shown ? gzMarks(shown.gzCurve) : null
+  const { units, lengthMm, massKg, volumeLiters, areaMm2 } = useUnits()
+  // Two labels and one area spelling, written once for the whole panel. They
+  // are LAYOUT, not arithmetic: every conversion below goes through the bound
+  // helpers above, and these name the suffix those helpers append so a `Key`
+  // row's number and its unit are spelled by one source rather than two.
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
+  // The two area rows. Metric reports m² at three decimals, which is the
+  // magnitude this app works in; imperial reports the SAME area in square
+  // inches at two, through the helper's own square-inch factor.
+  const area = (mm2: number): string =>
+    units === 'metric' ? `${fmt(mm2 / 1e6, 3)} m²` : areaMm2(mm2, 2)
   const endTip = shown?.endTipImmersionDeg ?? null
   const endTipFirst =
     shown && marks ? endTipWetsBeforeVanishing(shown.endTipImmersionDeg, marks) : null
@@ -183,35 +199,44 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
       */}
       <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-4">
         <div className="grid grid-cols-3 gap-3 border-b border-line pb-4">
+          {/* Every mm in the Keys is a length readout, and the thresholds the
+              notes compare against (100 mm, and the GM tone band) stay
+              metric-native so a units change cannot move a verdict. */}
           <Key
             label="Draft"
-            value={shown ? fmt(shown.draftMm) : '—'}
-            unit="mm"
+            value={shown ? fmt(lengthMmTo(shown.draftMm, units)) : '—'}
+            unit={lengthUnit}
             note={shown ? 'at midship' : undefined}
           />
+          {/* Trim is an angle in both systems: never converted. */}
           <Key label="Trim" value={shown ? signed(shown.trimDeg) : '—'} unit="°" note={trimNote} />
           <Key
             label="Initial stability"
             title="Metacentric height (GM) — how strongly the hull rights itself when you tilt it"
-            value={shown ? fmt(shown.GM) : '—'}
-            unit="mm"
+            value={shown ? fmt(lengthMmTo(shown.GM, units)) : '—'}
+            unit={lengthUnit}
             note={gmNote}
             noteTone={gmTone}
           />
         </div>
 
         <div className="grid grid-cols-3 gap-3 pt-4">
-          <Key label="Waterline length" value={shown ? fmt(shown.LWL) : '—'} unit="mm" size="sub" />
+          <Key
+            label="Waterline length"
+            value={shown ? fmt(lengthMmTo(shown.LWL, units)) : '—'}
+            unit={lengthUnit}
+            size="sub"
+          />
           <Key
             label="Bow freeboard"
-            value={shown ? fmt(shown.bowFreeboardMm) : '—'}
-            unit="mm"
+            value={shown ? fmt(lengthMmTo(shown.bowFreeboardMm, units)) : '—'}
+            unit={lengthUnit}
             size="sub"
           />
           <Key
             label="Stern freeboard"
-            value={shown ? fmt(shown.sternFreeboardMm) : '—'}
-            unit="mm"
+            value={shown ? fmt(lengthMmTo(shown.sternFreeboardMm, units)) : '—'}
+            unit={lengthUnit}
             size="sub"
           />
         </div>
@@ -224,7 +249,7 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
                   ? `Negative stability — the hull does not right itself from upright.`
                   : shown.GM === 0
                     ? 'Zero stability — the hull holds upright but has no righting arm to return to.'
-                    : `Low initial stability — ${fmt(shown.GM)} mm is under 100 mm.`}
+                    : `Low initial stability — ${lengthMm(shown.GM)} is under ${lengthMm(100)}.`}
               </Note>
             )}
             {endTipFirst !== null && (
@@ -272,10 +297,10 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
             {mesh && (
               <>
                 <Group title="Hull">
-                  <Row label="Length (X)" value={`${fmt(mesh.stats.bounds.size.x)} mm`} />
-                  <Row label="Beam (Y)" value={`${fmt(mesh.stats.bounds.size.y)} mm`} />
-                  <Row label="Depth (Z)" value={`${fmt(mesh.stats.bounds.size.z)} mm`} />
-                  <Row label="Volume" value={`${fmt(mesh.stats.volumeLiters)} L`} accent />
+                  <Row label="Length (X)" value={lengthMm(mesh.stats.bounds.size.x)} />
+                  <Row label="Beam (Y)" value={lengthMm(mesh.stats.bounds.size.y)} />
+                  <Row label="Depth (Z)" value={lengthMm(mesh.stats.bounds.size.z)} />
+                  <Row label="Volume" value={volumeLiters(mesh.stats.volumeLiters)} accent />
                   <Row
                     label="Watertight"
                     value={
@@ -292,16 +317,31 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
             )}
 
             <Group title="Equilibrium">
-              <Row label="Displacement" value={`${fmt(shown.displacementKg)} kg`} />
-              <Row label="Target" value={`${fmt(shown.targetKg)} kg`} />
-              <Row label="Waterplane area" value={`${fmt(shown.waterplaneAreaMm2 / 1e6, 3)} m²`} />
-              <Row label="Waterline length (LWL)" value={`${fmt(shown.LWL)} mm`} />
-              <Row label="Waterline beam (BWL)" value={`${fmt(shown.BWL)} mm`} />
-              <Row label="Waterline Z" value={`${fmt(shown.waterlineZ)} mm`} />
-              <Row label="LCG X" value={`${signed(shown.lcg.x)} mm`} />
-              <Row label="LCB X" value={`${signed(shown.lcb.x)} mm`} />
-              <Row label="LCB − LCG offset" value={`${fmt(shown.lcbLcgOffsetMm)} mm`} accent />
-              <Row label="LCF X" value={`${signed(shown.waterplaneCentroidX)} mm`} />
+              <Row label="Displacement" value={massKg(shown.displacementKg)} />
+              <Row label="Target" value={massKg(shown.targetKg)} />
+              <Row label="Waterplane area" value={area(shown.waterplaneAreaMm2)} />
+              <Row label="Waterline length (LWL)" value={lengthMm(shown.LWL)} />
+              <Row label="Waterline beam (BWL)" value={lengthMm(shown.BWL)} />
+              <Row label="Waterline Z" value={lengthMm(shown.waterlineZ)} />
+              {/* Signed lengths: the sign is `signed`'s and the number is
+                  converted first, so a direction never depends on the unit
+                  system — a starboard bow that reads "-3 in" in an imperial
+                  session is the same "-3 mm" in a metric one. */}
+              <Row
+                label="LCG X"
+                value={`${signed(lengthMmTo(shown.lcg.x, units))} ${lengthUnit}`}
+              />
+              <Row
+                label="LCB X"
+                value={`${signed(lengthMmTo(shown.lcb.x, units))} ${lengthUnit}`}
+              />
+              <Row label="LCB − LCG offset" value={lengthMm(shown.lcbLcgOffsetMm)} accent />
+              <Row
+                label="LCF X"
+                value={`${signed(lengthMmTo(shown.waterplaneCentroidX, units))} ${lengthUnit}`}
+              />
+              {/* Tonnes per centimetre immersion is not a US-customary figure:
+                  it keeps its metric spelling in an imperial session. */}
               <Row label="Tonnes per cm immersion" value={fmt(shown.tpcTonnesPerCm, 4)} />
               <Row
                 label="Converged"
@@ -317,22 +357,23 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
             </Group>
 
             <Group title="Form coefficients">
+              {/* Dimensionless: the same ratio in every unit system. */}
               <Row label="Block (Cb)" value={fmt(shown.Cb, 4)} />
               <Row label="Prismatic (Cp)" value={fmt(shown.Cp, 4)} />
               <Row label="Midship (Cm)" value={fmt(shown.Cm, 4)} />
               <Row label="Waterplane (Cwp)" value={fmt(shown.Cwp, 4)} />
-              <Row
-                label="Wetted surface area"
-                value={`${fmt(shown.wettedSurfaceAreaMm2 / 1e6, 3)} m²`}
-              />
+              <Row label="Wetted surface area" value={area(shown.wettedSurfaceAreaMm2)} />
             </Group>
 
             <Group title="Stability">
-              <Row label="KB (keel→buoyancy)" value={`${fmt(shown.KB)} mm`} />
-              <Row label="BM (metacentric radius)" value={`${fmt(shown.BM)} mm`} />
-              <Row label="KM (keel→metacenter)" value={`${fmt(shown.KM)} mm`} />
-              <Row label="KG (keel→gravity)" value={`${fmt(shown.kgMm)} mm`} />
-              <Row label="Initial stability (GM)" value={`${fmt(shown.GM)} mm`} accent />
+              <Row label="KB (keel→buoyancy)" value={lengthMm(shown.KB)} />
+              <Row label="BM (metacentric radius)" value={lengthMm(shown.BM)} />
+              <Row label="KM (keel→metacenter)" value={lengthMm(shown.KM)} />
+              <Row label="KG (keel→gravity)" value={lengthMm(shown.kgMm)} />
+              <Row label="Initial stability (GM)" value={lengthMm(shown.GM)} accent />
+              {/* A second moment of area is not a US-customary figure, and
+                  `areaMm2` applied to it would be plain wrong (it is an area
+                  SQUARED, an L⁴): it keeps `sci` and its mm⁴ label. */}
               <Row
                 label="Waterplane I_y (longitudinal)"
                 value={`${sci(shown.waterplaneIyyMm4)} mm⁴`}

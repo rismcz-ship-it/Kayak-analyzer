@@ -4,6 +4,7 @@ import type { ScaleAdvice } from '../lib/geometry'
 import { HEEL_MAX, HEEL_MIN, type InputFields, type ParsedInputs, scaleNotice } from '../lib/inputs'
 import { MAX_TRIM_DEG, TRIM_STEP_DEG } from '../lib/solve-params'
 import Switch from './Switch'
+import { useUnits } from './UnitsProvider'
 
 interface ConditionsPanelProps {
   inputs: InputFields
@@ -114,6 +115,13 @@ export default function ConditionsPanel({
   onApplyScale,
   children,
 }: ConditionsPanelProps) {
+  const { units } = useUnits()
+  // The two fields that carry a magnitude. These are LABELS for what the user
+  // is typing, so they follow the session exactly as the field strings do: a
+  // weight spelled "165" beside a "kg" label is a mislabelled number.
+  const massUnit = units === 'imperial' ? 'lb' : 'kg'
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
+
   return (
     <aside className="flex min-h-0 w-full flex-1 flex-col border-line bg-page lg:w-[420px] lg:flex-none lg:border-l">
       <div className="max-h-[55%] shrink-0 overflow-y-auto px-5 pb-4 pt-4">
@@ -123,7 +131,7 @@ export default function ConditionsPanel({
           <Field
             id="target-weight"
             label="Target weight"
-            unit="kg"
+            unit={massUnit}
             value={inputs.weightInput}
             error={parsed.weightError}
             onChange={(weightInput) => onChange({ weightInput })}
@@ -139,7 +147,7 @@ export default function ConditionsPanel({
           <Field
             id="target-kg"
             label="KG above keel"
-            unit="mm"
+            unit={lengthUnit}
             value={inputs.kgInput}
             error={parsed.kgError}
             onChange={(kgInput) => onChange({ kgInput })}
@@ -201,7 +209,7 @@ export default function ConditionsPanel({
         )}
         {scaleAdvice && (
           <Note tone="warn">
-            {scaleNotice(scaleAdvice, maxDim)}
+            {scaleNotice(scaleAdvice, maxDim, units)}
             {scaleAdvice.kind === 'metres' && (
               <button
                 type="button"

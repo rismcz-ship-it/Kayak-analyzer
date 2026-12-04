@@ -9,9 +9,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { fmt } from '../lib/format'
 import { gzMarks } from '../lib/gz-marks'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { useUnits } from './UnitsProvider'
 import { SLOT_COLORS } from './Viewer3D'
 
 /**
@@ -65,6 +65,7 @@ function mergeCurves(a: TrimSolveResult | null, b: TrimSolveResult | null): Char
 }
 
 export default function CompareGzChart({ a, b }: CompareGzChartProps) {
+  const { lengthMm, units } = useUnits()
   const data = mergeCurves(a, b)
   const marksA = a ? gzMarks(a.gzCurve) : null
   const marksB = b ? gzMarks(b.gzCurve) : null
@@ -97,7 +98,7 @@ export default function CompareGzChart({ a, b }: CompareGzChartProps) {
           tick={{ fill: INK_3, fontSize: 11 }}
           axisLine={{ stroke: LINE_2 }}
           label={{
-            value: 'GZ (mm)',
+            value: `GZ (${units === 'imperial' ? 'in' : 'mm'})`,
             angle: -90,
             position: 'insideLeft',
             offset: 10,
@@ -114,7 +115,7 @@ export default function CompareGzChart({ a, b }: CompareGzChartProps) {
             color: '#e8edf1',
           }}
           formatter={(value, name) => [
-            value != null ? `${fmt(Number(value))} mm` : '—',
+            value != null ? lengthMm(Number(value)) : '—',
             name === 'a' ? 'A' : 'B',
           ]}
         />

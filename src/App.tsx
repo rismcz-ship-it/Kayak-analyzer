@@ -4,6 +4,7 @@ import CompareView from './components/CompareView'
 import ConditionsPanel from './components/ConditionsPanel'
 import Rail, { type TabKey } from './components/Rail'
 import ResultsPanel from './components/ResultsPanel'
+import { UnitsProvider } from './components/UnitsProvider'
 import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
 import {
   addRosterRecord,
@@ -16,7 +17,6 @@ import {
   rosterWriteRisk,
   writeRoster,
 } from './lib/compare'
-import { fmt } from './lib/format'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
@@ -35,6 +35,9 @@ import {
 } from './lib/settings'
 import { MAX_TRIM_DEG, TRIM_STEP_DEG } from './lib/solve-params'
 import { SolverClient } from './lib/solver-client'
+// The two warnings built below name a volume, a mass and two lengths, so they
+// read through the same helpers the readouts do — never `fmt` plus a typed unit.
+import { lengthMm, massKg, volumeLiters } from './lib/units'
 
 function positionsOf(mesh: LoadedMesh): Float32Array {
   return mesh.geometry.getAttribute('position').array as Float32Array
@@ -87,8 +90,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // it. That is what stops an empty field becoming 0. The reader is injected,
   // not read off a global, so a storage that throws on ACCESS still throws
   // inside the module's own try/catch and the boot survives.
-  const [inputs, setInputs] = useState<InputFields>(() => readStoredInputs(store.read))
-  const parsedInputs = parseInputs(inputs)
+  const [inputs, setInputs] = useState<InputFields>(() =>
+    readStoredInputs(store.read, settings.defaults, settings.units),
+  )
+  const parsedInputs = parseInputs(inputs, settings.units)
   const weightKg = parsedInputs.weightKg
   const lcgPercent = parsedInputs.lcgPercent
   const kgMm = parsedInputs.kgMm
@@ -481,14 +486,14 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   const weightOverCapacity =
     weightKg !== null && maxKg !== null && weightKg > maxKg
       ? settings.water === 'fresh'
-        ? `Heavier than the hull's ${fmt(maxKg)} L volume — it would sink.`
-        : `Heavier than the hull's ${fmt(maxKg)} kg capacity in salt water (ρ ${WATER_DENSITY_KG_PER_M3.salt} kg/m³) — it would sink.`
+        ? `Heavier than the hull's ${volumeLiters(maxKg, settings.units)} volume — it would sink.`
+        : `Heavier than the hull's ${massKg(maxKg, settings.units)} capacity in salt water (ρ ${WATER_DENSITY_KG_PER_M3.salt} kg/m³) — it would sink.`
       : null
   // KG is a height above the keel, so the hull's depth is the only ceiling
   // that means anything, and it is read from this mesh rather than assumed.
   const kgAboveDeck =
     kgMm !== null && s !== undefined && kgMm > s.bounds.size.z
-      ? `KG ${fmt(kgMm)} mm is above the deck (${fmt(s.bounds.size.z)} mm of hull) — GM stops meaning anything up there.`
+      ? `KG ${lengthMm(kgMm, settings.units)} is above the deck (${lengthMm(s.bounds.size.z, settings.units)} of hull) — GM stops meaning anything up there.`
       : null
 
   // The one gate the Calculate button and the run share: a hull, a closed one,
@@ -528,45 +533,53 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
           loaded hulls and live solves, above all), so the old conditional
           render wiped everything on every switch. A hidden tab costs one
           idle render loop; its ResizeObserver re-fits it when shown again.
+
+          INSIDE the provider: every readout in either pane is one spelling of
+          the millimetres and kilograms the solver produced, so both panes read
+          the same unit system instead of each choosing its own.
         */}
-        <div className={tab === 'analyze' ? 'flex min-h-0 flex-1 flex-col lg:flex-row' : 'hidden'}>
-          <AnalyzeStage
-            mesh={mesh}
-            result={trimResult}
-            heelDeg={inputs.showHeelInput ? inputs.heelDeg : 0}
-            onLoaded={handleLoaded}
-          />
-          <ConditionsPanel
-            inputs={inputs}
-            parsed={parsedInputs}
-            onChange={(patch) => setInputs((prev) => ({ ...prev, ...patch }))}
-            onCalculate={calculateDraft}
-            onCancel={cancelCalculation}
-            isCalculating={isCalculating}
-            progress={progress}
-            canCalculate={canCalculate}
-            hasMesh={mesh !== null}
-            watertight={s?.watertight.watertight ?? true}
-            openEdgeCount={s?.watertight.openEdgeCount ?? 0}
-            draftError={draftError}
-            weightOverCapacity={weightOverCapacity}
-            kgAboveDeck={kgAboveDeck}
-            scaleAdvice={mesh?.scaleAdvice}
-            maxDim={maxDim}
-            onApplyScale={applyScale}
+        <UnitsProvider units={settings.units}>
+          <div
+            className={tab === 'analyze' ? 'flex min-h-0 flex-1 flex-col lg:flex-row' : 'hidden'}
           >
-            <ResultsPanel result={trimResult} mesh={mesh} solving={isCalculating} />
-          </ConditionsPanel>
-        </div>
-        <div className={tab === 'compare' ? 'flex min-h-0 flex-1' : 'hidden'}>
-          <CompareView
-            roster={roster}
-            onAddRecord={addRecord}
-            onDeleteRecord={removeRecord}
-            meshCache={meshCacheRef.current}
-            water={settings.water}
-          />
-        </div>
+            <AnalyzeStage
+              mesh={mesh}
+              result={trimResult}
+              heelDeg={inputs.showHeelInput ? inputs.heelDeg : 0}
+              onLoaded={handleLoaded}
+            />
+            <ConditionsPanel
+              inputs={inputs}
+              parsed={parsedInputs}
+              onChange={(patch) => setInputs((prev) => ({ ...prev, ...patch }))}
+              onCalculate={calculateDraft}
+              onCancel={cancelCalculation}
+              isCalculating={isCalculating}
+              progress={progress}
+              canCalculate={canCalculate}
+              hasMesh={mesh !== null}
+              watertight={s?.watertight.watertight ?? true}
+              openEdgeCount={s?.watertight.openEdgeCount ?? 0}
+              draftError={draftError}
+              weightOverCapacity={weightOverCapacity}
+              kgAboveDeck={kgAboveDeck}
+              scaleAdvice={mesh?.scaleAdvice}
+              maxDim={maxDim}
+              onApplyScale={applyScale}
+            >
+              <ResultsPanel result={trimResult} mesh={mesh} solving={isCalculating} />
+            </ConditionsPanel>
+          </div>
+          <div className={tab === 'compare' ? 'flex min-h-0 flex-1' : 'hidden'}>
+            <CompareView
+              roster={roster}
+              onAddRecord={addRecord}
+              onDeleteRecord={removeRecord}
+              meshCache={meshCacheRef.current}
+              water={settings.water}
+            />
+          </div>
+        </UnitsProvider>
       </main>
     </div>
   )

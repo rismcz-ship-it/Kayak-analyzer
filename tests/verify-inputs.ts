@@ -30,6 +30,16 @@
 // the APPLIED heel, not the slider's leftover — otherwise switching the toggle
 // off and reloading resurrects a heel the user had explicitly switched off.
 //
+// Task 5 adds the units seam, and with it two rules that can fail silently. The
+// PARSE EDGE (§11) converts the typed number into kg/mm BEFORE the shared
+// predicate judges it, so an imperial form is judged by the same one gate —
+// a second set of bounds would be a second gate free to drift. The RE-SPELL
+// (§12) is the only place a typed value changes unit, and it may only touch a
+// COMPLETE, VALID field: rewriting a partial string while someone types
+// destroys the input to preserve a value that is not there yet. And §13 pins
+// the rule Task 7's out-of-date flag rests on — `SlotInputs` carries no units,
+// so a units switch re-spells the STRINGS and never the conditions.
+//
 // What this suite does NOT cover, and says so rather than pretending: the JSX.
 // The banners, the disabled Calculate button, the toggle wiring, the per-field
 // error placement and the slider are React inside `App.tsx`; they stay covered
@@ -38,6 +48,12 @@
 //
 // Run: npm.cmd exec -- tsx tests/verify-inputs.ts
 
+import {
+  columnIsStale,
+  conditionsDiffer,
+  type SlotInputs,
+  sameSlotInputs,
+} from '../src/lib/compare.js'
 import type { ScaleAdvice } from '../src/lib/geometry.js'
 import {
   encodeStoredInputs,
@@ -52,8 +68,10 @@ import {
   LCG_MAX,
   LCG_MIN,
   lcgUsable,
+  type NumericInputs,
   parseInputs,
   readStoredInputs,
+  respellInputFields,
   type StorageReader,
   scaleNotice,
   toNumber,
@@ -61,6 +79,7 @@ import {
   WEIGHT_MIN,
   weightUsable,
 } from '../src/lib/inputs.js'
+import { KG_PER_POUND, MM_PER_INCH } from '../src/lib/units.js'
 
 let checks = 0
 let fails = 0
@@ -553,6 +572,278 @@ check(
   'and it comes back identical',
   `${validBack.weightInput}/${validBack.lcgInput}/${validBack.kgInput}`,
 )
+
+// --- 11. parseInputs in imperial: one gate, a different spelling ------------
+
+console.log('\n=== 11. parseInputs in imperial — the parse edge ===')
+// Verified numbers, re-derived from the named factors so this suite and the
+// constants cannot drift apart: 1 lb is 0.45359237 kg and 1 in is 25.4 mm.
+const imperialForm = parseInputs({ weightInput: '165', lcgInput: '52', kgInput: '11' }, 'imperial')
+check(
+  imperialForm.weightKg !== null && Math.abs(imperialForm.weightKg - 165 * KG_PER_POUND) < 1e-9,
+  '165 lb parses to 74.8427 kg',
+  String(imperialForm.weightKg),
+)
+check(
+  imperialForm.kgMm !== null && Math.abs(imperialForm.kgMm - 11 * MM_PER_INCH) < 1e-9,
+  '11 in parses to 279.4 mm',
+  String(imperialForm.kgMm),
+)
+check(
+  imperialForm.lcgPercent === 52,
+  'LCG is a percentage in both systems',
+  String(imperialForm.lcgPercent),
+)
+check(
+  imperialForm.inputError === null,
+  'a valid imperial form carries no error',
+  String(imperialForm.inputError),
+)
+
+// 40 lb is under the shared 20 kg gate (40 lb is 18.14 kg): the band is QUOTED
+// in pounds, the BOUND is still the one gate in kilograms.
+const underWeight = parseInputs({ weightInput: '40', lcgInput: '52', kgInput: '11' }, 'imperial')
+check(underWeight.weightKg === null, '40 lb is under the kg gate', String(underWeight.weightKg))
+check(
+  underWeight.weightError === 'Target weight must be 44–441 lb.',
+  'and the message quotes the band in pounds',
+  String(underWeight.weightError),
+)
+check(
+  parseInputs({ weightInput: '500', lcgInput: '52', kgInput: '11' }, 'imperial').weightError ===
+    'Target weight must be 44–441 lb.',
+  'over the imperial band carries the same clause',
+)
+check(
+  parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '40' }, 'imperial').kgError ===
+    'KG must be above 0 in and at most 39.4 in.',
+  'the imperial KG band converts from the constants',
+  String(parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '40' }, 'imperial').kgError),
+)
+
+// The quote rounds to WHOLE pounds while the gate stays kg, so the widest pound
+// the band names (44) is itself 19.96 kg and is refused. Pinned so the
+// rounding is a stated consequence of `digits = 0` rather than an accident.
+check(
+  parseInputs({ weightInput: '44', lcgInput: '52', kgInput: '11' }, 'imperial').weightKg === null,
+  '44 lb is refused — the whole-pound quote rounds inward',
+)
+
+// And the metric spelling is byte-identical: `boundText` keeps `String(native)`
+// for metric because `fmt`'s thousands grouping would turn 1000 into "1,000".
+check(
+  parseInputs({ weightInput: '500', lcgInput: '52', kgInput: '280' }).weightError ===
+    'Target weight must be 20–200 kg.',
+  'the metric weight band is unchanged',
+)
+check(
+  parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '2000' }).kgError ===
+    'KG must be above 0 mm and at most 1000 mm.',
+  'the metric KG band is unchanged',
+  String(parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '2000' }).kgError),
+)
+check(
+  parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '40' }).kgMm === 40,
+  'and 40 mm is a usable metric KG, which the imperial band would not be',
+)
+
+// --- 12. respellInputFields: the only place a typed value changes unit ------
+
+console.log('\n=== 12. respellInputFields — one field at a time, or not at all ===')
+const metricForm: NumericInputs = { weightInput: '75', lcgInput: '52', kgInput: '280' }
+check(
+  respellInputFields(metricForm, 'metric', 'metric') === metricForm,
+  'metric → metric is the identity, object and all',
+)
+const asImperial = respellInputFields(metricForm, 'metric', 'imperial')
+check(asImperial.weightInput === '165.3', '75 kg re-spells as 165.3 lb', asImperial.weightInput)
+check(asImperial.kgInput === '11', '280 mm re-spells as 11 in', asImperial.kgInput)
+check(
+  asImperial.lcgInput === '52',
+  'LCG is a percentage and is returned untouched',
+  asImperial.lcgInput,
+)
+check(
+  metricForm.weightInput === '75',
+  "the caller's strings are not written in place",
+  metricForm.weightInput,
+)
+
+const backToMetric = respellInputFields(asImperial, 'imperial', 'metric')
+check(backToMetric.weightInput === '75', '165.3 lb returns to 75 kg', backToMetric.weightInput)
+check(
+  backToMetric.kgInput === '279.4',
+  '11 in returns to 279.4 mm — lossy by the display rounding, by design',
+  backToMetric.kgInput,
+)
+// The bound on that loss: half of one display step, so the drift a re-spell can
+// leave is a rounding and never a compounding error.
+const roundTripped = parseInputs(backToMetric)
+check(
+  roundTripped.weightKg !== null && Math.abs(roundTripped.weightKg - 75) < 0.5 * KG_PER_POUND,
+  'the weight round trip stays within half a pound',
+  String(roundTripped.weightKg),
+)
+check(
+  roundTripped.kgMm !== null && Math.abs(roundTripped.kgMm - 280) < 0.05 * MM_PER_INCH,
+  'the KG round trip stays within 0.05 in',
+  String(roundTripped.kgMm),
+)
+
+// Anything that is not a complete, valid field passes through BYTE IDENTICAL,
+// in both directions, and the three fields are judged independently so one bad
+// field never blocks the other two.
+check(
+  respellInputFields({ weightInput: '7', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .weightInput === '7',
+  'a partial field is never rewritten mid-typing ("7")',
+)
+check(
+  respellInputFields({ weightInput: 'abc', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .weightInput === 'abc',
+  'an unparseable field passes through byte identical ("abc")',
+)
+check(
+  respellInputFields({ weightInput: '', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .weightInput === '',
+  'an empty field passes through byte identical',
+)
+check(
+  respellInputFields({ weightInput: '0', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .weightInput === '0',
+  'a weight the gate refuses is not re-spelled (0 kg)',
+)
+check(
+  respellInputFields({ weightInput: '75', lcgInput: '52', kgInput: '0' }, 'metric', 'imperial')
+    .kgInput === '0',
+  'nor is a KG the gate refuses (0 mm)',
+)
+check(
+  respellInputFields({ weightInput: '0', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .kgInput === '11',
+  'and the good fields beside a bad one still re-spell',
+)
+check(
+  respellInputFields({ weightInput: '500', lcgInput: '52', kgInput: '280' }, 'metric', 'imperial')
+    .weightInput === '500',
+  'a 500 kg field is not re-spelled either',
+)
+check(
+  respellInputFields({ weightInput: '75', lcgInput: '52', kgInput: '2000' }, 'metric', 'imperial')
+    .kgInput === '2000',
+  'nor is a 2000 mm KG',
+)
+
+// --- 13. a units switch is not a condition change (Task 7's rule) -----------
+
+console.log('\n=== 13. a units switch re-spells the strings, never the conditions ===')
+const storedPayload = payload(75, 52, 280, 0, false)
+const metricFields = readStoredInputs(oneStore(storedPayload), {}, 'metric')
+const imperialFields = readStoredInputs(oneStore(storedPayload), {}, 'imperial')
+check(
+  metricFields.weightInput === '75',
+  'one stored set reads "75" in a metric session',
+  metricFields.weightInput,
+)
+check(
+  imperialFields.weightInput === '165.3',
+  'and "165.3" in an imperial one',
+  imperialFields.weightInput,
+)
+check(
+  imperialFields.weightInput !== metricFields.weightInput,
+  'the STRINGS do move — the re-spell really happened',
+)
+check(
+  parseInputs(imperialFields, 'imperial').inputError === null,
+  'the re-spelled form is still valid in the new unit',
+  String(parseInputs(imperialFields, 'imperial').inputError),
+)
+
+// The Compare tab's split, in miniature: the SLOT owns the numbers (kg/mm, a
+// copy of the record's, never re-derived from a string) and the PANEL owns the
+// strings (re-spelled on every units change). Both sessions' strings come from
+// the SAME stored 75/52/280, so the slot still holds 75/52/280 in both — which
+// is why `sameSlotInputs` stays true, `conditionsDiffer` stays empty and the
+// table never marks a column "(re-solving)" over what is only a spelling.
+const live: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
+const afterSwitch: SlotInputs = { ...live }
+check(
+  sameSlotInputs(live, afterSwitch),
+  'a units switch leaves the conditions alone',
+  `${live.weightKg}/${live.kgMm} → ${afterSwitch.weightKg}/${afterSwitch.kgMm}`,
+)
+check(
+  conditionsDiffer(live, afterSwitch).length === 0,
+  'and nothing reads as different conditions',
+  conditionsDiffer(live, afterSwitch).join(','),
+)
+check(
+  columnIsStale(live, false, afterSwitch) === false,
+  'so no column is flagged stale over a units switch',
+)
+check(
+  !('units' in live),
+  'SlotInputs carries no units member — a switch has nothing to write into it',
+  Object.keys(live).join(','),
+)
+
+// --- 14. readStoredInputs and scaleNotice in imperial -----------------------
+
+console.log('\n=== 14. readStoredInputs and scaleNotice in imperial ===')
+const imperialRestore = readStoredInputs(oneStore(storedPayload), {}, 'imperial')
+check(
+  imperialRestore.weightInput === '165.3',
+  'a stored 75 kg reads 165.3 lb',
+  imperialRestore.weightInput,
+)
+check(imperialRestore.lcgInput === '52', 'LCG reads as a percentage', imperialRestore.lcgInput)
+check(imperialRestore.kgInput === '11', 'a stored 280 mm reads 11 in', imperialRestore.kgInput)
+check(
+  imperialRestore.heelDeg === 0,
+  'the heel is degrees and never converts',
+  String(imperialRestore.heelDeg),
+)
+check(imperialRestore.showHeelInput === false, 'and the toggle state is untouched')
+
+const otherStored = readStoredInputs(
+  oneStore({ weightKg: 62, lcgPercent: 48, kgMm: 300 }),
+  {},
+  'imperial',
+)
+check(otherStored.weightInput === '136.7', 'a stored 62 kg reads 136.7 lb', otherStored.weightInput)
+check(otherStored.kgInput === '11.8', 'a stored 300 mm reads 11.8 in', otherStored.kgInput)
+
+const passedDefaults = readStoredInputs(
+  oneStore(null),
+  { weightKg: 60, lcgPctLwl: 45, kgMm: 250 },
+  'imperial',
+)
+check(
+  passedDefaults.weightInput === '132.3',
+  'the passed-in defaults re-spell too',
+  passedDefaults.weightInput,
+)
+check(passedDefaults.lcgInput === '45', 'the LCG default is a percentage', passedDefaults.lcgInput)
+check(passedDefaults.kgInput === '9.8', 'the KG default re-spells', passedDefaults.kgInput)
+
+// Only the third band converts: the file's-own-units bands name no unit the app
+// can know, and respelling their number would state a false magnitude.
+check(
+  scaleNotice(metres, 2.34, 'imperial') === scaleNotice(metres, 2.34),
+  'the metres notice is unit-blind in both sessions',
+)
+check(
+  scaleNotice(smallAdvice, 540, 'imperial').includes('540'),
+  'nor does the small notice convert',
+)
+const imperialLarge = scaleNotice(largeAdvice, 12000, 'imperial')
+check(
+  imperialLarge.includes('472.4 in'),
+  'the large notice re-spells its mm as inches',
+  imperialLarge,
+)
+check(imperialLarge.includes('larger than 10 m'), 'and still states the band', imperialLarge)
 
 console.log(fails === 0 ? `\nALL ${checks} CHECKS PASS` : `\n${fails} OF ${checks} CHECK(S) FAILED`)
 process.exit(fails === 0 ? 0 : 1)

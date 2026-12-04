@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { fmt } from '../lib/format'
 import type { TrimSolveResult } from '../lib/hydrostatics'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
+import { useUnits } from './UnitsProvider'
 import type { LoadedMesh } from './Upload'
 import {
   applySharedWaterSurface,
@@ -76,11 +76,22 @@ function positionsOf(mesh: LoadedMesh): Float32Array {
   return mesh.geometry.getAttribute('position').array as Float32Array
 }
 
-/** A hull's dimensions, as the stage foot reads them. */
-function dimensionsOf(mesh: LoadedMesh | null): string | null {
+/**
+ * A hull's dimensions, as the stage foot reads them.
+ *
+ * Whole units (whole millimetres, whole inches): the foot is an identification
+ * line beside a file name, so a hundredth is noise there. The conversion is
+ * the session formatter's own — no factor is spelled at this call site — and
+ * the same line the Analyze tab's foot prints, so both tabs identify a hull
+ * one way.
+ */
+function dimensionsOf(
+  mesh: LoadedMesh | null,
+  lengthMm: (v: number, digits?: number) => string,
+): string | null {
   if (!mesh) return null
   const { size } = mesh.stats.bounds
-  return `${Math.round(size.x)} × ${Math.round(size.y)} × ${Math.round(size.z)} mm`
+  return `${lengthMm(size.x, 0)} × ${lengthMm(size.y, 0)} × ${lengthMm(size.z, 0)}`
 }
 
 /**
@@ -92,9 +103,12 @@ function dimensionsOf(mesh: LoadedMesh | null): string | null {
  * the dimensions do, so it belongs beside them in the foot, not over the
  * picture.
  */
-function volumeOf(mesh: LoadedMesh | null): string | null {
+function volumeOf(
+  mesh: LoadedMesh | null,
+  volumeLiters: (v: number, digits?: number) => string,
+): string | null {
   if (!mesh) return null
-  return `${fmt(mesh.stats.volumeLiters)} L`
+  return volumeLiters(mesh.stats.volumeLiters)
 }
 
 /** The viewer-seam's view of a result: the pose fields and nothing else. */
@@ -129,6 +143,7 @@ export default function CompareStage({
   caption,
   onSwap,
 }: CompareStageProps) {
+  const { lengthMm, volumeLiters } = useUnits()
   const mountRef = useRef<HTMLDivElement>(null)
   // A WebGL-less machine (blocklisted driver, WebGL disabled, no GPU) makes the
   // construction below throw, and an unguarded one left this stage entirely
@@ -423,8 +438,8 @@ export default function CompareStage({
     // scene's hulls after a rebuild, so the epoch belongs here too.
   }, [entries, resultA, resultB, contextEpoch])
 
-  const dimsA = dimensionsOf(meshA)
-  const dimsB = dimensionsOf(meshB)
+  const dimsA = dimensionsOf(meshA, lengthMm)
+  const dimsB = dimensionsOf(meshB, lengthMm)
   const empty = meshA === null && meshB === null
 
   return (
@@ -464,7 +479,7 @@ export default function CompareStage({
         {(['A', 'B'] as const).map((label, index) => {
           const name = index === 0 ? nameA : nameB
           const dims = index === 0 ? dimsA : dimsB
-          const volume = volumeOf(index === 0 ? meshA : meshB)
+          const volume = volumeOf(index === 0 ? meshA : meshB, volumeLiters)
           if (!name) return null
           return (
             <div key={label} className="flex min-w-0 items-center gap-2">

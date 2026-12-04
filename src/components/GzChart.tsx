@@ -13,6 +13,7 @@ import {
 import { fmt, signed } from '../lib/format'
 import type { GzMarks } from '../lib/gz-marks'
 import type { GZPoint } from '../lib/hydrostatics'
+import { useUnits } from './UnitsProvider'
 
 /**
  * The righting-arm curve: heel on X, GZ on Y, with the marks a reviewer reads
@@ -52,10 +53,14 @@ export default function GzChart({
   endTipImmersionDeg,
 }: GzChartProps) {
   const { gzMax, avsDeg, maxHeelDeg } = marks
+  const { lengthMm, units } = useUnits()
+  // The righting arm is a length, so it follows the session; every ANGLE on
+  // this chart is degrees in both systems and is read off `fmt` unchanged.
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
   // One line of words under the chart: the same numbers the markers carry, so
   // an angle is readable when its marker is off-scale or its label collides.
   const parts: string[] = []
-  if (gzMax) parts.push(`GZ_max ${fmt(gzMax.GZ)} mm at ${fmt(gzMax.heelDeg)}°`)
+  if (gzMax) parts.push(`GZ_max ${lengthMm(gzMax.GZ)} at ${fmt(gzMax.heelDeg)}°`)
   else parts.push(`no positive righting arm within ${fmt(maxHeelDeg)}°`)
   if (avsDeg !== null) parts.push(`AVS ≈ ${fmt(avsDeg)}°`)
   else if (gzMax) parts.push(`no AVS within ${fmt(maxHeelDeg)}°`)
@@ -123,7 +128,7 @@ export default function GzChart({
               fill={WARN}
               stroke="#0a0d10"
               label={{
-                value: `${fmt(gzMax.GZ)} mm @ ${fmt(gzMax.heelDeg)}°`,
+                value: `${lengthMm(gzMax.GZ)} @ ${fmt(gzMax.heelDeg)}°`,
                 position: 'top',
                 fill: INK_2,
                 fontSize: 11,
@@ -163,7 +168,7 @@ export default function GzChart({
             tick={{ fill: INK_3, fontSize: 11 }}
             axisLine={{ stroke: LINE_2 }}
             label={{
-              value: 'GZ (mm)',
+              value: `GZ (${lengthUnit})`,
               angle: -90,
               position: 'insideLeft',
               offset: 10,
@@ -178,7 +183,7 @@ export default function GzChart({
               borderRadius: '6px',
               color: '#e8edf1',
             }}
-            formatter={(value, name) => [value != null ? `${fmt(Number(value))} mm` : '—', name]}
+            formatter={(value, name) => [value != null ? lengthMm(Number(value)) : '—', name]}
           />
           <Line
             dataKey="GZ"

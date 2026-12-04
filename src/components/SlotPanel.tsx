@@ -8,10 +8,14 @@ import {
   type SlotInputs,
   slotConditions,
 } from '../lib/compare'
+import { fmt } from '../lib/format'
 import { DEFAULT_KG_MM } from '../lib/hydrostatics'
 import { HEEL_MAX, HEEL_MIN, type NumericInputs, parseInputs, scaleNotice } from '../lib/inputs'
+import type { UnitSystem } from '../lib/settings'
+import { lengthMmTo, massKgTo } from '../lib/units'
 import type { SlotState } from './CompareView'
 import Switch from './Switch'
+import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh, rescaleMesh, type UploadHandle } from './Upload'
 import { SLOT_COLORS } from './Viewer3D'
 
@@ -60,11 +64,21 @@ interface SlotPanelProps {
   onClearSlot: () => void
 }
 
-function fieldStrings(record: RunRecord | null): NumericInputs {
+/**
+ * The three field strings a slot opens with, in the session's own unit.
+ *
+ * The RECORD is kg/mm by definition and is never rewritten: what changes here
+ * is only how its numbers are spelled. CompareView keys this panel on the
+ * session's units too, so switching units remounts it and these are read again
+ * — no effect rewrites a string under someone's cursor.
+ *
+ * LCG is a percentage in both systems and keeps its own plain spelling.
+ */
+function fieldStrings(record: RunRecord | null, units: UnitSystem): NumericInputs {
   return {
-    weightInput: String(record?.inputs.weightKg ?? 75),
+    weightInput: fmt(massKgTo(record?.inputs.weightKg ?? 75, units), 1),
     lcgInput: String(record?.inputs.lcgPctLwl ?? 52),
-    kgInput: String(record?.inputs.kgMm ?? DEFAULT_KG_MM),
+    kgInput: fmt(lengthMmTo(record?.inputs.kgMm ?? DEFAULT_KG_MM, units), 1),
   }
 }
 
@@ -151,7 +165,12 @@ export default function SlotPanel({
   onClearSlot,
 }: SlotPanelProps) {
   const colorIndex = label === 'A' ? 0 : 1
-  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(record))
+  const { units } = useUnits()
+  // The field labels follow the session exactly as the field strings do: a
+  // weight spelled "165" beside a "kg" is a mislabelled number.
+  const massUnit = units === 'imperial' ? 'lb' : 'kg'
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
+  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(record, units))
   const [heelDeg, setHeelDeg] = useState(() => record?.inputs.heelDeg ?? 0)
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
   // toggle off the slot solves at 0 whatever the slider last read. A restored
@@ -178,7 +197,8 @@ export default function SlotPanel({
   // behind the "Replace STL" button, which opens its picker on its own click.
   const uploadRef = useRef<UploadHandle | null>(null)
 
-  const parsed = parseInputs(numeric)
+  // Parsed in the session's own unit, so the shared kg/mm bounds stay one gate.
+  const parsed = parseInputs(numeric, units)
   /**
    * The conditions the panel is showing RIGHT NOW: the typed numbers (or the
    * slot's own last valid triple while a field is momentarily invalid) and the
@@ -218,7 +238,7 @@ export default function SlotPanel({
   const commitNumeric = (patch: Partial<NumericInputs>) => {
     const next = { ...numeric, ...patch }
     setNumeric(next)
-    const p = parseInputs(next)
+    const p = parseInputs(next, units)
     if (p.weightKg !== null && p.lcgPercent !== null && p.kgMm !== null) {
       onInputs(
         slotConditions(
@@ -237,7 +257,7 @@ export default function SlotPanel({
    * the heel under the toggle's rule.
    */
   const emitConditions = (showHeelNow: boolean, heelNow: number) => {
-    const p = parseInputs(numeric)
+    const p = parseInputs(numeric, units)
     const parsedTriple =
       p.weightKg !== null && p.lcgPercent !== null && p.kgMm !== null
         ? { weightKg: p.weightKg, lcgPctLwl: p.lcgPercent, kgMm: p.kgMm }
@@ -351,7 +371,7 @@ export default function SlotPanel({
         <Field
           id={`${label}-weight`}
           label="Weight"
-          unit="kg"
+          unit={massUnit}
           value={numeric.weightInput}
           error={parsed.weightError}
           onChange={(weightInput) => commitNumeric({ weightInput })}
@@ -367,7 +387,7 @@ export default function SlotPanel({
         <Field
           id={`${label}-kg`}
           label="KG above keel"
-          unit="mm"
+          unit={lengthUnit}
           value={numeric.kgInput}
           error={parsed.kgError}
           onChange={(kgInput) => commitNumeric({ kgInput })}
@@ -515,7 +535,7 @@ export default function SlotPanel({
           )}
           {slot.mesh.scaleAdvice && (
             <Note tone="warn">
-              {scaleNotice(slot.mesh.scaleAdvice, maxDim)}
+              {scaleNotice(slot.mesh.scaleAdvice, maxDim, units)}
               {slot.mesh.scaleAdvice.kind === 'metres' && (
                 <button
                   type="button"

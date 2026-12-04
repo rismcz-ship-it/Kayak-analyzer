@@ -27,7 +27,9 @@
  * at compile time), the pattern `sha256Hex`'s own output is checked against,
  * and four value predicates plus the two storage function types from
  * `inputs.ts`. Framework-free, so the suite runs in Node with no browser
- * shims.
+ * shims. Two readout helpers and the `UnitSystem` type from `units.ts` ride
+ * along for one job only: spelling `recordConditionLabel` in the session's
+ * unit, which is a display of the stored numbers and never a condition.
  */
 
 import { fmt, signed } from './format'
@@ -35,6 +37,8 @@ import type { GzMarks } from './gz-marks'
 import type { GZPoint, TrimSolveResult, WaterKind } from './hydrostatics'
 import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
+import type { UnitSystem } from './settings'
+import { lengthMm, massKg } from './units'
 
 /** One slot's conditions. Heel 0 is upright; + heels the −Y side down. */
 export interface SlotInputs {
@@ -490,14 +494,19 @@ export function rosterWriteRisk(
  * everywhere, so marking it would append a clause every fresh record repeats
  * and none of them needs. "in salt water" is what tells the same hull at the
  * same numbers apart when the water alone changed the answer.
+ *
+ * Units are a SPELLING of the stored numbers, never a condition: the record
+ * keeps kg/mm, so the label re-reads the same snapshot in whichever unit the
+ * session is set to — whole pounds and hundredths of an inch, the way a US
+ * paddler reads a spec sheet — while LCG stays a percentage in both systems.
  */
-export function recordConditionLabel(inputs: SlotInputs): string {
+export function recordConditionLabel(inputs: SlotInputs, units: UnitSystem = 'metric'): string {
   const heel = inputs.heelDeg === 0 ? '' : ` · heel ${signed(inputs.heelDeg, 0)}°`
   // Only an explicit 'salt' is marked. The roster's restore path normalises a
   // water-less record to fresh, but this function is exported and must not
   // read a missing key as the denser water.
   const water = inputs.water === 'salt' ? ' · in salt water' : ''
-  return `${fmt(inputs.weightKg)} kg · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${fmt(inputs.kgMm)} mm${heel}${water}`
+  return `${massKg(inputs.weightKg, units, 0)} · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${lengthMm(inputs.kgMm, units, 2)}${heel}${water}`
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   differenceVerdict,
 } from '../lib/compare-difference'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { useUnits } from './UnitsProvider'
 import { SLOT_COLORS } from './Viewer3D'
 
 /**
@@ -95,8 +96,11 @@ export default function CompareDifference({
   staleB,
   children,
 }: CompareDifferenceProps) {
-  const rows = differenceRows(a, b)
-  const verdict = differenceVerdict(a, b)
+  // Read here rather than as a prop: the block spells the SAME unit system the
+  // rest of the session does, and a prop would let one caller disagree.
+  const { units } = useUnits()
+  const rows = differenceRows(a, b, units)
+  const verdict = differenceVerdict(a, b, units)
   // Two answers on screen is what draws the A − B heading, the delta column
   // and the verdict sentence, so it is also what widens the stale note's
   // scope: a stale column beside an EMPTY slot has no delta and no verdict

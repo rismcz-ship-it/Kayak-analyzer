@@ -1,6 +1,8 @@
 import { fmt, signed } from './format'
 import { type GzMarks, gzMarks } from './gz-marks'
 import type { TrimSolveResult } from './hydrostatics'
+import type { UnitSystem } from './settings'
+import { lengthMm, lengthMmTo, massKg } from './units'
 
 /**
  * The six metrics the Compare tab leads with, and the one sentence that reads
@@ -14,6 +16,13 @@ import type { TrimSolveResult } from './hydrostatics'
  *
  * Every metric here is one the comparison table carries: the handful that
  * decides it, plus a sentence that reads them.
+ *
+ * Units are a SPELLING of these numbers and nothing else. The raw values stay
+ * in metric throughout — the bars are scaled from them and the SIGNIFICANT
+ * threshold is judged against them, so a 0.4 mm difference does not become a
+ * significant one by being printed in inches — and the only things that move
+ * are the strings a reader sees: a value, a delta and its label. Angles (trim,
+ * the vanishing angle) are never converted in any system.
  */
 
 /** Which way round is better for a metric; null when it is not a judgement. */
@@ -121,6 +130,25 @@ const METRICS: MetricSpec[] = [
 const SIGNIFICANT = 0.5
 
 /**
+ * A metric's number in the session's own unit — the ONLY thing the units
+ * switch changes in this module.
+ *
+ * An angle row is never converted: a trim and a vanishing angle are degrees in
+ * every system, and the two are the whole content of their rows. Everything
+ * else here is a length, so `lengthMmTo` is the one conversion this module
+ * needs and it is the named one, with the factor behind it.
+ */
+function inSessionUnit(metric: MetricSpec, value: number, units: UnitSystem): number {
+  return metric.unit === '°' || units !== 'imperial' ? value : lengthMmTo(value, units)
+}
+
+/** The label under the converted number: the unit that number is actually in. */
+function sessionUnit(metric: MetricSpec, units: UnitSystem): string {
+  if (metric.unit === '°') return metric.unit
+  return units === 'imperial' ? 'in' : metric.unit
+}
+
+/**
  * The six rows, from the two runs.
  *
  * A run with no number for a metric yields an empty cell, not a zero: the
@@ -130,6 +158,7 @@ const SIGNIFICANT = 0.5
 export function differenceRows(
   a: TrimSolveResult | null,
   b: TrimSolveResult | null,
+  units: UnitSystem = 'metric',
 ): DifferenceRow[] {
   const marksA = a ? gzMarks(a.gzCurve) : null
   const marksB = b ? gzMarks(b.gzCurve) : null
@@ -146,13 +175,24 @@ export function differenceRows(
         const higherIsBetter = metric.better === 'higher'
         tone = value > 0 === higherIsBetter ? 'good' : 'bad'
       }
-      delta = { value, text: signed(value, 1), unit: metric.unit, tone }
+      delta = {
+        value,
+        text: signed(inSessionUnit(metric, value, units), 1),
+        unit: sessionUnit(metric, units),
+        tone,
+      }
     }
+    // Metric keeps the spec's own spelling by construction; only an imperial
+    // session substitutes the converted number, and only for a length row.
+    const showValue = (v: number): string =>
+      units === 'imperial' && metric.unit !== '°'
+        ? fmt(inSessionUnit(metric, v, units), 1)
+        : metric.text(v)
     return {
       key: metric.key,
       label: metric.label,
-      a: { value: valueA, text: valueA === null ? '—' : metric.text(valueA) },
-      b: { value: valueB, text: valueB === null ? '—' : metric.text(valueB) },
+      a: { value: valueA, text: valueA === null ? '—' : showValue(valueA) },
+      b: { value: valueB, text: valueB === null ? '—' : showValue(valueB) },
       delta,
     }
   })
@@ -260,10 +300,15 @@ export interface DifferenceVerdict {
  * near-identical hulls does not get a sentence about 0.3 mm of draft.
  *
  * Null when there is nothing to compare - one run, or none.
+ *
+ * Each clause names its quantity through the readout helpers, so an imperial
+ * session reads "1.4 in more initial stability" and never a metric number
+ * under an imperial label - or the other way round.
  */
 export function differenceVerdict(
   a: TrimSolveResult | null,
   b: TrimSolveResult | null,
+  units: UnitSystem = 'metric',
 ): DifferenceVerdict | null {
   if (!a || !b) return null
   const gmDelta = a.GM - b.GM
@@ -276,17 +321,19 @@ export function differenceVerdict(
 
   const clauses: string[] = []
   if (Math.abs(gmDelta) >= SIGNIFICANT) {
-    clauses.push(`${fmt(Math.abs(gmDelta))} mm more initial stability`)
+    clauses.push(`${lengthMm(Math.abs(gmDelta), units)} more initial stability`)
   }
   if (Math.abs(draftDelta) >= SIGNIFICANT) {
     const who = draftDelta < 0 ? 'A' : 'B'
     clauses.push(
-      `${who} sits ${fmt(Math.abs(draftDelta))} mm ${draftDelta < 0 ? 'shallower' : 'deeper'}`,
+      `${who} sits ${lengthMm(Math.abs(draftDelta), units)} ${draftDelta < 0 ? 'shallower' : 'deeper'}`,
     )
   }
   if (Math.abs(loadDelta) >= SIGNIFICANT) {
     const who = loadDelta < 0 ? 'A' : 'B'
-    clauses.push(`${who} carries ${fmt(Math.abs(loadDelta))} kg ${loadDelta < 0 ? 'less' : 'more'}`)
+    clauses.push(
+      `${who} carries ${massKg(Math.abs(loadDelta), units)} ${loadDelta < 0 ? 'less' : 'more'}`,
+    )
   }
 
   if (clauses.length === 0) return { lead, body: '' }
