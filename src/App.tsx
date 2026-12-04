@@ -26,6 +26,12 @@ import {
   parseInputs,
   readStoredInputs,
 } from './lib/inputs'
+import {
+  type AppSettings,
+  encodeAppSettings,
+  readAppSettings,
+  SETTINGS_STORAGE_KEY,
+} from './lib/settings'
 import { MAX_TRIM_DEG, TRIM_STEP_DEG } from './lib/solve-params'
 import { SolverClient } from './lib/solver-client'
 
@@ -65,6 +71,17 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   const [draftError, setDraftError] = useState<string | null>(null)
   const [isCalculating, setIsCalculating] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  // The settings bag: water, units, default conditions, models folder. Read
+  // ONCE at mount, in a state initialiser — NOT a `useMemo` keyed on `store`:
+  // a memo re-evaluates whenever its dependency's identity changes, and the
+  // store's identity is not guaranteed for the shell's lifetime, so a re-read
+  // would reset a user's edited settings back to disk. It sits ABOVE the
+  // inputs read so the two initialisers see one bag and the boot does not
+  // flash defaults and then swap them. The setter arrives with the Settings
+  // page (the third tab); until then the state only feeds the write-through
+  // effect below, which fires whenever that page changes something.
+  const [settings] = useState<AppSettings>(() => readAppSettings(store.read))
+
   // Raw strings: what the user typed is state, the numbers are derived from
   // it. That is what stops an empty field becoming 0. The reader is injected,
   // not read off a global, so a storage that throws on ACCESS still throws
@@ -99,6 +116,24 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     if (record === null) return
     void store.write(INPUTS_STORAGE_KEY, record)
   }, [store, weightKg, lcgPercent, kgMm, inputs.showHeelInput, inputs.heelDeg])
+
+  // Write the settings bag through on every change — the same `store.write`
+  // the inputs effect uses, with the same rule (no try/catch, the promise
+  // dropped): a refused DESKTOP write is already reported by the store's
+  // `onFailure`, and the banner above reports every key except the roster's,
+  // so this third key is covered without touching that list.
+  //
+  // The first run is SKIPPED: it can only rewrite the bytes just read, and
+  // after a degraded read (a held key, a rejected field) it would persist
+  // the recovered defaults over a file that still holds the user's JSON.
+  const firstSettingsWrite = useRef(true)
+  useEffect(() => {
+    if (firstSettingsWrite.current) {
+      firstSettingsWrite.current = false
+      return
+    }
+    void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
+  }, [store, settings])
 
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)
