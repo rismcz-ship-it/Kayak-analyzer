@@ -126,12 +126,16 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // The first run is SKIPPED: it can only rewrite the bytes just read, and
   // after a degraded read (a held key, a rejected field) it would persist
   // the recovered defaults over a file that still holds the user's JSON.
-  const firstSettingsWrite = useRef(true)
+  // That skip is an IDENTITY check, not a run counter: React StrictMode
+  // double-invokes mount effects in the dev build (setup, cleanup, setup
+  // again), so a counter would flip on the first pass and write on the
+  // second - and the dev build of the desktop app writes the same
+  // settings.json the shipped one reads. The state object's identity is
+  // stable until the Settings page changes something, which is exactly when
+  // the write belongs.
+  const initialSettings = useRef(settings)
   useEffect(() => {
-    if (firstSettingsWrite.current) {
-      firstSettingsWrite.current = false
-      return
-    }
+    if (initialSettings.current === settings) return
     void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
   }, [store, settings])
 
