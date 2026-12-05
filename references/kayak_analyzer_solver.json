@@ -87,7 +87,7 @@
         },
         "volume_liters": {
           "type": "number",
-          "description": "Displaced volume in liters; fresh water, so 1 L = 1 kg = 1_000_000 mm3"
+          "description": "Displaced volume in liters; 1 L = 1_000_000 mm3. Its mass follows the water named in targets.water (1 L of fresh water is 1 kg, of salt 1.025), so a run's displacement in kg cannot be read without it"
         },
         "lcb_xyz": {
           "type": "array",

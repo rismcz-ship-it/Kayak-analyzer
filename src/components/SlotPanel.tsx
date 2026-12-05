@@ -48,6 +48,18 @@ interface SlotPanelProps {
   /** Which slot this is: the badge, its overlay colour, and its input ids. */
   label: 'A' | 'B'
   slot: SlotState
+  /**
+   * The red line's text: why this slot is not solving right now — a condition
+   * outside the form's gate, or a hull the clipper could not close. Null while
+   * the slot may solve.
+   *
+   * Derived per RENDER by CompareView from the conditions now on screen, never
+   * stored in the slot: a band quotes its range in the session's own unit, and
+   * a stored copy kept the spelling it was written in until the next solve ran
+   * — the one deliberately stale line in the tab, while the fields beside it
+   * re-spelled on the spot.
+   */
+  band: string | null
   /** The record this slot shows, or null when nothing is picked. */
   record: RunRecord | null
   onInputs: (inputs: SlotInputs) => void
@@ -167,6 +179,7 @@ function Note({
 export default function SlotPanel({
   label,
   slot,
+  band,
   record,
   onInputs,
   onMesh,
@@ -357,6 +370,11 @@ export default function SlotPanel({
   const shownName = displayedName(slot, record) ?? 'empty slot'
   const shownHash = displayedModelHash(slot, record)
   const colour = `#${SLOT_COLORS[colorIndex].toString(16).padStart(6, '0')}`
+  // The red line: the view's band while it has one, else the single message a
+  // solve can raise at run time. They are mutually exclusive in practice - the
+  // stop path clears `error`, and a solve is only ever started once both gates
+  // pass - so the band is the one that may name the rules.
+  const bandText = band ?? slot.error
 
   return (
     <section className="rounded-lg border border-line bg-panel p-3">
@@ -475,12 +493,12 @@ export default function SlotPanel({
           </p>
         </div>
       )}
-      {slot.error && (
+      {bandText !== null && (
         <p
           className="mt-2 rounded-md border border-bad/40 bg-bad/10 px-2 py-1 text-[11px] text-bad"
           role="alert"
         >
-          {slot.error}
+          {bandText}
         </p>
       )}
       {/* Honest prose: the claim "at the conditions above" only holds while
@@ -490,7 +508,7 @@ export default function SlotPanel({
           makes the answer on screen the PREVIOUS solve's, which the solver
           status says instead. */}
       {!slot.solving &&
-        !slot.error &&
+        !bandText &&
         liveIsCurrent &&
         !parsed.weightError &&
         !parsed.lcgError &&
@@ -507,7 +525,7 @@ export default function SlotPanel({
           top (`useSlotSolve`), no solve is ever scheduled, and the typed
           conditions only take effect once an STL is loaded - the old wording
           promised a re-solve that could not happen. */}
-      {!slot.solving && !slot.error && !slot.live && record !== null && (
+      {!slot.solving && !bandText && !slot.live && record !== null && (
         <Note>
           {slot.mesh
             ? 'Showing the saved run — edit a condition to re-solve.'

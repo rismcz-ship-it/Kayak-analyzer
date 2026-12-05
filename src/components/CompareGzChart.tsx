@@ -9,8 +9,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { fmt } from '../lib/format'
 import { gzMarks } from '../lib/gz-marks'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { lengthMmTo } from '../lib/units'
 import { useUnits } from './UnitsProvider'
 import { SLOT_COLORS } from './Viewer3D'
 
@@ -96,6 +98,7 @@ export default function CompareGzChart({ a, b }: CompareGzChartProps) {
         <YAxis
           type="number"
           tick={{ fill: INK_3, fontSize: 11 }}
+          tickFormatter={(v: number) => fmt(lengthMmTo(v, units))}
           axisLine={{ stroke: LINE_2 }}
           label={{
             value: `GZ (${units === 'imperial' ? 'in' : 'mm'})`,

@@ -24,7 +24,7 @@ behavior without a dedicated suite yet — verify by hand when touching them.
 - **Mesh Requirements**: STL in **mm**, closed deck required. Report non-watertight meshes; do not silently modify geometry.
 - **Units**: The solver works in **mm, mm², mm³** — not meters. Fresh water `rho = 1000 kg/m³`, so `MM3_PER_KG = 1_000_000` and 1 kg = 1 L. The solver never sees a converted figure.
 - **Display units are display-only**: `src/lib/units.ts` spells the app's numbers in the user's unit system (mass, length, volume, area) and is never fed back into the solver — no conversion factor may be typed at a call site, and `mm⁴` second moments and tonnes-per-cm immersion keep their metric spelling in every session. The two display steps (`MASS_DISPLAY_STEP_KG`, `LENGTH_DISPLAY_STEP_MM`) are exported from there because a tolerance is derived from them (`compare.ts`'s `sameSlotInputs`), and a tolerance is exactly the kind of number that cannot be checked where it is used.
-- **Water density is a solver fact with one mapping**: the Settings page's fresh/salt choice reaches the solver as a plain density through `mm3PerKgFor(waterDensityKgM3)` in `src/lib/hydrostatics.ts` — the only place a `WaterKind` becomes `WATER_DENSITY_KG_PER_M3` (1000 / 1025). No other module may re-declare a density. `mm3PerKg` is trailing-optional (`mm3PerKg = MM3_PER_KG`), so omitting it silently means fresh water: the parameter is threaded from the settings, not defaulted at call sites.
+- **Water density is a solver fact with one mapping**: a `WaterKind` becomes a density NUMBER in exactly two places, both reading `WATER_DENSITY_KG_PER_M3` (1000 / 1025) — `src/App.tsx`'s capacity warning (`maxKg`) and `src/lib/solver-fleet.ts`'s `solveInFleet`, which threads it into `SolveTrimOptions` and `serialFallback` — and it becomes `mm3PerKg` only inside `src/lib/hydrostatics.ts` through `mm3PerKgFor(waterDensityKgM3)`. No other module may re-declare a density. `mm3PerKg` is trailing-optional (`mm3PerKg = MM3_PER_KG`), so omitting it silently means fresh water: the parameter is threaded from the settings, not defaulted at call sites.
 - **Defaults**: Target weight 75 kg, LCG 52% of LWL from bow, KG 280 mm above the keel (`DEFAULT_KG_MM`), trim sweep ±4.5°, heel 0°. Weight/LCG/KG are parsed and validated in `src/lib/inputs.ts` (the fields and the JSX stay in `src/App.tsx`); the solver's own fallbacks are LCG 52%, `maxTrimDeg` ±3.5°, `trimStepDeg` 0.1° and KG 280 mm (`src/lib/hydrostatics.ts`). The app always passes 4.5° explicitly.
 - **Trim sweep shape**: the solver sweeps **coarse** at 5× the fine step (0.5° by default) across ±`maxTrimDeg`, then **fine** at `trimStepDeg` (0.1°) over ±0.5° around the winner. It is not a uniform 0.1° sweep — do not model its cost as one.
 - **KG is a HEIGHT above the keel**, not an absolute Z. Passing an absolute Z to a KG argument was a real unit bug here (`src/lib/hydrostatics.ts`).
@@ -35,7 +35,7 @@ behavior without a dedicated suite yet — verify by hand when touching them.
 
 1. **Git Control**: Do not commit blindly. Follow the user's workflow. There is no in-app event log yet — `HistoryManager` is referenced in older plans but does not exist in `src/`.
 2. **References & Schemas**: Event schemas live in `references/` — five target formats for a future "save a run" feature. None of them has a producer in `src/` any more: the Compare run-record export/import that emitted and read back `kayak_analyzer_solver.json` was removed (2026-11-26) because nothing in the UI surfaced it, and its schema check (`tests/verify-run-records.ts`) went with it.
-   - `kayak_analyzer_solver.json` — one solve run, no producer today. Its fields were all reachable once: `lwl_mm` / `bwl_mm` (the solver returns `LWL` / `BWL`), `kg_mm` (**required** — the UI exposes KG, so a run without it cannot be reproduced), `model_hash`, `format_version`, the `full_coefficients` phase gate, the `coefficients` block and the carried `converged` / `planes_evaluated`. `stations_csv_path` and `solver_time_ms` were never implemented. `waterline_polygon` is not in `required` — the clipper discards the contour after measuring its area and second moment, so the points are not available.
+   - `kayak_analyzer_solver.json` — one solve run, no producer today. Its fields were all reachable once: `lwl_mm` / `bwl_mm` (the solver returns `LWL` / `BWL`), `kg_mm` (**required** — the UI exposes KG, so a run without it cannot be reproduced), `targets.water` (**required** — a denser water floats the same hull higher, so a run without its water cannot be reproduced), `model_hash`, `format_version`, the `full_coefficients` phase gate, the `coefficients` block and the carried `converged` / `planes_evaluated`. `stations_csv_path` and `solver_time_ms` were never implemented. `waterline_polygon` is not in `required` — the clipper discards the contour after measuring its area and second moment, so the points are not available.
    - `kayak_analyzer_model.json` — an uploaded STL.
    - `kayak_analyzer_config.json` — a weight/LCG/KG change.
    - `kayak_analyzer_comparison.json` — two models compared.
@@ -59,8 +59,9 @@ instead of hand-formatting (this machine blocks `npx` via PowerShell execution p
 test. While working, run the scoped check after each file you touch — `npm.cmd run
 typecheck` plus `npm exec -- biome check --write` on the touched files — and run the full
 `npm.cmd run ci` **once, at the end**. Measured on HEAD `96d6a37` (2026-11-17): typecheck
-1.8 s, the full gate 468 s (23 assertion suites + build) — a 260× difference, and the gate
-answers the same question either way.
+1.8 s, the full gate 468 s (23 assertion suites + build) — a 260× difference; re-measured
+on HEAD `009fd61` (2026-12-05): typecheck 2.0 s, the full gate 411 s (twenty-nine assertion
+suites + build) — a 205× difference. The gate answers the same question either way.
 
 In detail, before completing any task:
 

@@ -31,6 +31,8 @@
 
 import {
   columnIsStale,
+  inputsProblem,
+  inputsUsable,
   liveAnswerIsCurrent,
   type SlotInputs,
   sameSlotInputs,
@@ -241,6 +243,84 @@ check(
 )
 check(!sameSlotInputs(base, { ...base, heelDeg: 0.1 }), 'the heel is still bit-exact too')
 check(!sameSlotInputs(base, { ...base, water: 'salt' }), 'and so is the water')
+
+// 9. The slot's gate, and the band it quotes.
+//    A slot may only solve at conditions the home form's Calculate button would
+//    accept, so the bounds are shared (`inputsUsable`), and the message is
+//    spelled in the session's own unit from `parseInputs`'s own range clauses
+//    (`inputsProblem`) - one gate, one wording. The panel shows that message
+//    DERIVED PER RENDER: a stored copy kept the spelling it was written in
+//    until the next solve ran, so the one line naming the rules was the one
+//    line that went stale on a units switch while the fields beside it
+//    re-spelled on the spot. These two are the whole content of that band.
+check(
+  inputsUsable(base) === true && inputsProblem(base, 'metric') === null,
+  'the defaults are inside the gate - nothing to show',
+)
+for (const [name, inputs] of [
+  ['weight', { ...base, weightKg: 19 }],
+  ['LCG', { ...base, lcgPctLwl: 101 }],
+  ['KG', { ...base, kgMm: -1 }],
+  ['heel', { ...base, heelDeg: 31 }],
+] as [string, SlotInputs][]) {
+  check(
+    inputsUsable(inputs) === false,
+    `an out-of-range ${name} closes the gate (no solve is started)`,
+  )
+  check(inputsProblem(inputs, 'metric') !== null, `and it has a band to show for ${name}`)
+}
+// The stop and the band may never disagree: the effect reads the predicate,
+// the panel renders the message.
+for (const units of ['metric', 'imperial'] as const) {
+  for (const inputs of [
+    base,
+    { ...base, weightKg: 19 },
+    { ...base, lcgPctLwl: 101 },
+    { ...base, kgMm: 1001 },
+    { ...base, heelDeg: -31 },
+  ]) {
+    check(
+      inputsUsable(inputs) === (inputsProblem(inputs, units) === null),
+      `the predicate and the message agree in ${units}`,
+      JSON.stringify(inputs),
+    )
+  }
+}
+// The clauses are the form's own, in the unit they are quoted in: the weight
+// band is the one place a US paddler reads pounds, and LCG stays a percentage
+// in both.
+check(
+  inputsProblem({ ...base, weightKg: 19 }, 'imperial') === 'Target weight must be 44–441 lb.',
+  'the imperial weight band is quoted in whole pounds',
+)
+check(
+  inputsProblem({ ...base, weightKg: 19 }, 'metric') === 'Target weight must be 20–200 kg.',
+  'and the metric one in kilograms',
+)
+check(
+  inputsProblem({ ...base, lcgPctLwl: 101 }, 'metric') === 'LCG must be 0–100 %.',
+  'LCG is a percentage in both systems',
+)
+// The order is the form's own: weight, then LCG, then KG, then heel. Two bad
+// fields name the one the form would fix first.
+check(
+  inputsProblem({ ...base, weightKg: 19, heelDeg: 31 }, 'metric') ===
+    'Target weight must be 20–200 kg.',
+  'with two fields out of range the weight is named first, as the form fixes it first',
+)
+check(
+  inputsProblem({ ...base, heelDeg: 31 }, 'metric') === 'Heel must be -30–30°.',
+  'and the heel clause is unit-free: an angle is an angle in both systems',
+)
+check(
+  inputsProblem({ ...base, kgMm: 1001 }, 'imperial') ===
+    'KG must be above 0 in and at most 39.4 in.',
+  'the KG band keeps a decimal in inches (1000 mm is 39.4 in)',
+)
+check(
+  inputsProblem({ ...base, kgMm: 1001 }, 'metric') === 'KG must be above 0 mm and at most 1000 mm.',
+  'and reads mm in a metric session',
+)
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`)

@@ -29,8 +29,10 @@ export type SolveRequest = {
    * different answer from the same run in fresh even at identical numbers.
    *
    * It crosses as the KIND, never as a density: `solveInFleet` maps it to
-   * kg/m^3 through `WATER_DENSITY_KG_PER_M3` in exactly ONE place, beside the
-   * solver's own `mm3PerKgFor`, so no second conversion can drift from it.
+   * kg/m^3 through `WATER_DENSITY_KG_PER_M3` once, before any worker sees it,
+   * and `mm3PerKgFor` in `hydrostatics.ts` turns that density into `mm3PerKg`.
+   * The app's capacity warning reads the same constant for its own litre
+   * ceiling, so a density is never declared a second time in words.
    * `solveTrim` falls back to fresh water for an absent or unusable value.
    */
   water: WaterKind

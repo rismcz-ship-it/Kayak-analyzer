@@ -35,7 +35,16 @@
 import { fmt, signed } from './format'
 import type { GzMarks } from './gz-marks'
 import type { GZPoint, TrimSolveResult, WaterKind } from './hydrostatics'
-import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
+import {
+  HEEL_MAX,
+  HEEL_MIN,
+  heelUsable,
+  kgUsable,
+  lcgUsable,
+  rangeClauses,
+  type StorageReader,
+  weightUsable,
+} from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
 import type { UnitSystem } from './settings'
 import { LENGTH_DISPLAY_STEP_MM, lengthMm, MASS_DISPLAY_STEP_KG, massKg } from './units'
@@ -126,8 +135,9 @@ export function slotConditions(
  * 0.1 lb, 2.54 mm against 0.1 mm): the comparison is between two SlotInputs
  * and carries no session unit, so one bound has to cover an imperial round
  * trip in a metric session and the reverse. The MASS bound also sits below the
- * Difference block's 0.5 kg SIGNIFICANT, so the two gates cannot disagree
- * about whether a mass difference matters. The LENGTH bound claims no such
+ * Difference block's SIGNIFICANT band (0.5, which bounds its length rows
+ * too), so the two gates cannot disagree about whether a mass difference
+ * matters. The LENGTH bound claims no such
  * match - 2.54 mm is above the length SIGNIFICANT - because it is a round-trip
  * cover, not a significance statement: a length difference inside it either
  * left the display through a field round trip, or it is mid-solve, where the
@@ -144,10 +154,53 @@ export function sameSlotInputs(a: SlotInputs, b: SlotInputs): boolean {
 }
 
 /**
+ * Are these conditions inside the form's gate?
+ *
+ * The four bounds the home form's Calculate button refuses past, so a slot can
+ * never solve at a weight, LCG, KG or heel the Analyze tab would not accept.
+ * The water is not a bound: it is a choice, and an empty slot follows the
+ * global setting while a slot showing a record keeps that record's.
+ *
+ * A slot's solve effect reads THIS rather than the message below, because
+ * "stop solving" is a fact about the numbers and needs no unit to state it.
+ */
+export function inputsUsable(inputs: SlotInputs): boolean {
+  return (
+    weightUsable(inputs.weightKg) &&
+    lcgUsable(inputs.lcgPctLwl) &&
+    kgUsable(inputs.kgMm) &&
+    heelUsable(inputs.heelDeg)
+  )
+}
+
+/**
+ * The form's own gate, as the message a slot's panel shows.
+ *
+ * `inputsUsable` answers whether a slot may solve; this answers what to TELL
+ * the user when it may not, in the session's own unit through `rangeClauses` -
+ * the same clauses `parseInputs` uses, so the home form and a slot cannot
+ * disagree about the rules or about the unit they quote them in. The order is
+ * the form's own: weight, then LCG, then KG, then heel.
+ *
+ * It is derived per RENDER, never stored in the slot. A stored copy kept the
+ * spelling it was written in until the next solve ran - the one deliberately
+ * stale line in the tab, while the fields beside it re-spelled on the spot -
+ * so the band is read from the conditions now on screen.
+ */
+export function inputsProblem(inputs: SlotInputs, units: UnitSystem): string | null {
+  const clauses = rangeClauses(units)
+  if (!weightUsable(inputs.weightKg)) return clauses.weight
+  if (!lcgUsable(inputs.lcgPctLwl)) return clauses.lcg
+  if (!kgUsable(inputs.kgMm)) return clauses.kg
+  if (!heelUsable(inputs.heelDeg)) return `Heel must be ${HEEL_MIN}–${HEEL_MAX}°.`
+  return null
+}
+
+/**
  * Is the live answer an answer to THESE conditions?
  *
  * A live result belongs to the conditions it was solved at, so a claim like
- * "Live — solved at the conditions above" may only be made while the two
+ * "Live - solved at the conditions above" may only be made while the two
  * agree: after an edit the panel re-renders once with the new conditions and
  * the old answer, and the claim would be a lie for that frame.
  *
@@ -522,8 +575,9 @@ export function rosterWriteRisk(
  *
  * Units are a SPELLING of the stored numbers, never a condition: the record
  * keeps kg/mm, so the label re-reads the same snapshot in whichever unit the
- * session is set to — whole pounds and hundredths of an inch, the way a US
- * paddler reads a spec sheet — while LCG stays a percentage in both systems.
+ * session is set to, at the one decimal every other readout defaults to, so a
+ * roster line and a panel cannot spell one number two ways. LCG stays a
+ * percentage in both systems.
  */
 export function recordConditionLabel(inputs: SlotInputs, units: UnitSystem = 'metric'): string {
   const heel = inputs.heelDeg === 0 ? '' : ` · heel ${signed(inputs.heelDeg, 0)}°`
@@ -531,7 +585,7 @@ export function recordConditionLabel(inputs: SlotInputs, units: UnitSystem = 'me
   // water-less record to fresh, but this function is exported and must not
   // read a missing key as the denser water.
   const water = inputs.water === 'salt' ? ' · in salt water' : ''
-  return `${massKg(inputs.weightKg, units, 0)} · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${lengthMm(inputs.kgMm, units, 2)}${heel}${water}`
+  return `${massKg(inputs.weightKg, units)} · LCG ${fmt(inputs.lcgPctLwl)}% · KG ${lengthMm(inputs.kgMm, units)}${heel}${water}`
 }
 
 /**

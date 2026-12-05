@@ -47,7 +47,8 @@ const METRIC_UNITS: SessionUnits = {
 const UnitsContext = createContext<SessionUnits>(METRIC_UNITS)
 
 /**
- * Mounted once, in the app shell, inside `<main>` and around both tab panes:
+ * Mounted once, in the app shell, inside `<main>` and around the three tab
+ * panes:
  * every readout below it reads the same unit system, and a hidden pane's chart
  * does not re-render on unrelated state.
  *

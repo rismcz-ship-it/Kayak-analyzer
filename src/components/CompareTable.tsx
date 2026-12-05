@@ -92,6 +92,12 @@ interface RowUnits {
  * draft row is. `Waterline Z` is a height above each hull's own keel, and two
  * keels are not one datum.
  *
+ * One row is NOT a reading of a result: `Water` states the conditions each
+ * column's DISPLAYED answer was solved in, read from that column's `inputs`.
+ * Two runs of one hull in two waters are two different answers - a denser
+ * water floats the same mass shallower - so the draft beside a "Fresh" cell
+ * is a fresh-water draft, and beside a "Salt" one it is not.
+ *
  * A slot with no run yet is a NULL column, not a missing section: the Compare
  * slots compute on their own (a hull that is loaded solves itself), so a single
  * hull's numbers are worth reading while the other slot is still empty - its
@@ -103,6 +109,8 @@ function buildSections(
   b: TrimSolveResult | null,
   aMarks: GzMarks | null,
   bMarks: GzMarks | null,
+  aInputs: SlotInputs | null,
+  bInputs: SlotInputs | null,
   u: RowUnits,
 ) {
   const EMPTY = '—'
@@ -175,6 +183,23 @@ function buildSections(
     delta: null,
   }
 
+  // The one CONDITIONS row: the water each column's displayed answer was
+  // solved in. It reads the column's `inputs` — the conditions the DISPLAYED
+  // result answers to, exactly as `CompareColumn` documents — so a live slot
+  // and a picked record both state the water their own numbers float in. It
+  // never converts: fresh/salt is a KIND, spelled the same in every system,
+  // and a denser water floats the same mass shallower, so a delta is the word
+  // "differs" rather than a signed number.
+  const waterCell = (inputs: SlotInputs | null): string =>
+    inputs === null ? EMPTY : inputs.water === 'salt' ? 'Salt' : 'Fresh'
+  const waterRow: MetricRow = {
+    label: 'Water',
+    a: waterCell(aInputs),
+    b: waterCell(bInputs),
+    delta:
+      aInputs === null || bInputs === null || aInputs.water === bInputs.water ? null : 'differs',
+  }
+
   const sections: Section[] = [
     {
       title: 'Equilibrium',
@@ -183,6 +208,7 @@ function buildSections(
         // Trim is an angle in both systems: never converted.
         metric('Trim', (r) => r.trimDeg, '°', 2),
         massRow('Displacement', (r) => r.displacementKg),
+        waterRow,
         lengthRow('Waterline length (LWL)', (r) => r.LWL),
         lengthRow('Waterline beam (BWL)', (r) => r.BWL),
         lengthRow('LCG X', (r) => r.lcg.x),
@@ -246,7 +272,9 @@ export default function CompareTable({ a, b }: CompareTableProps) {
     lengthUnit: units === 'imperial' ? 'in' : 'mm',
     massUnit: units === 'imperial' ? 'lb' : 'kg',
   }
-  const sections = any ? buildSections(a.result, b.result, aMarks, bMarks, u) : []
+  const sections = any
+    ? buildSections(a.result, b.result, aMarks, bMarks, a.inputs, b.inputs, u)
+    : []
 
   return (
     <table className="w-full border-collapse">

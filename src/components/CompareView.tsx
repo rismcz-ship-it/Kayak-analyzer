@@ -5,21 +5,14 @@ import {
   compareOverlayCaption,
   conditionsDiffer,
   displayedName,
+  inputsProblem,
+  inputsUsable,
   poseIsForeign,
   type RunRecord,
   recordConditionLabel,
   type SlotInputs,
 } from '../lib/compare'
 import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
-import {
-  HEEL_MAX,
-  HEEL_MIN,
-  heelUsable,
-  kgUsable,
-  lcgUsable,
-  rangeClauses,
-  weightUsable,
-} from '../lib/inputs'
 import type { DefaultConditions, UnitSystem } from '../lib/settings'
 import { SlotSolver } from '../lib/slot-solver'
 import CompareDifference from './CompareDifference'
@@ -183,18 +176,24 @@ function slotColorHex(index: 0 | 1): string {
 }
 
 /**
- * The form's own gate, reused so a slot can never re-solve at a value the home
- * tab's Calculate button would refuse. The messages ARE `parseInputs`'s own
- * range clauses, read through `rangeClauses` so the two surfaces cannot
- * disagree about the rules or about the unit they quote them in.
+ * The red line a slot's panel shows, or null while it may solve.
+ *
+ * Derived per render, not stored in the slot: the band quotes a range in the
+ * session's own unit, and a stored copy kept the spelling it was written in
+ * until the next solve ran - the one line in the tab that named the rules and
+ * went stale on a units switch, while the fields beside it re-spelled on the
+ * spot. The gates are read in the same order the flow reads them, so an open
+ * hull names its edge count rather than a field.
+ *
+ * A slot with no STL in memory has no band: its solve effect returns at the
+ * mesh check, nothing is being held back, and the panel's own "no STL is
+ * loaded" note already says the conditions are solved once one is.
  */
-function inputsProblem(inputs: SlotInputs, units: UnitSystem): string | null {
-  const clauses = rangeClauses(units)
-  if (!weightUsable(inputs.weightKg)) return clauses.weight
-  if (!lcgUsable(inputs.lcgPctLwl)) return clauses.lcg
-  if (!kgUsable(inputs.kgMm)) return clauses.kg
-  if (!heelUsable(inputs.heelDeg)) return `Heel must be ${HEEL_MIN}–${HEEL_MAX}°.`
-  return null
+function slotBand(slot: SlotState, units: UnitSystem): string | null {
+  if (slot.mesh === null) return null
+  const { watertight, openEdgeCount } = slot.mesh.stats.watertight
+  if (!watertight) return `${openEdgeCount} open edges - the solver needs a closed hull.`
+  return inputsProblem(slot.inputs, units)
 }
 
 /**
@@ -262,7 +261,6 @@ function useSlotSolve(
   slot: SlotState,
   setSlot: Dispatch<SetStateAction<SlotState>>,
   solver: SlotSolver,
-  units: UnitSystem,
 ) {
   // The five usable inputs (the water included), destructured so the effect's
   // captures ARE its dependency list: depending on `slot.inputs` (a fresh
@@ -270,25 +268,29 @@ function useSlotSolve(
   // and a progress tick must never restart the debounce.
   const { mesh } = slot
   const { weightKg, lcgPctLwl, kgMm, heelDeg, water } = slot.inputs
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `units` only re-spells the messages this body writes, never a condition it solves at - spending a worker run on a re-spelling is finding F4
   useEffect(() => {
     if (!mesh) return
     const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg, water }
     // The hull's own gate comes first, exactly as the home flow's does (App
     // checks the open edges before it checks the inputs): an open hull must
-    // not reach solveTrim on this path either. The slot stops and says how
-    // many edges are open, keeping the record's snapshot on screen rather
-    // than a clipped hull the solver could not close.
-    const problem = mesh.stats.watertight.watertight
-      ? inputsProblem(conditions, units)
-      : `${mesh.stats.watertight.openEdgeCount} open edges — the solver needs a closed hull.`
-    if (problem !== null) {
+    // not reach solveTrim on this path either. The slot stops, keeping the
+    // record's snapshot on screen rather than a clipped hull the solver could
+    // not close.
+    //
+    // Neither gate WRITES a message here. The panel's band is derived per
+    // render from the conditions now on screen (`inputsProblem`, plus the open
+    // -edge count) - a stored copy kept the spelling it was written in until
+    // the next solve ran, so the one line that names the rules was the one
+    // line that went stale on a units switch. `error` belongs to a solve that
+    // actually threw, which is why the stop path clears it: a stale band or a
+    // stale failure message must not outlive the render it described.
+    if (!mesh.stats.watertight.watertight || !inputsUsable(conditions)) {
       setSlot((prev) =>
-        prev.error === problem && prev.live === null && !prev.solving
+        prev.error === null && prev.live === null && prev.liveInputs === null && !prev.solving
           ? prev
           : {
               ...prev,
-              error: problem,
+              error: null,
               live: null,
               liveInputs: null,
               solving: false,
@@ -340,14 +342,10 @@ function useSlotSolve(
     }
     // The usable inputs - water included, so an edit to it re-solves at the
     // slot's own water - the mesh identity, and the stable setter and solver
-    // are the whole trigger. `units` is deliberately NOT here: the messages
-    // this effect produces quote a band in the session's own unit, and a units
-    // change re-spells the field strings themselves, so the out-of-band text
-    // is re-derived on the next render without re-running the solve. Spending
-    // a worker run on a re-spelling is the bug finding F4 described: the
-    // panel's own strings move on the spot, while a band message written
-    // before the switch keeps its old spelling until the next solve - the one
-    // deliberately stale line in the tab, and far cheaper than the re-solve.
+    // are the whole trigger. Nothing else is: the session's units are not a
+    // condition a solve runs at, only a spelling of what is on screen, so a
+    // units change re-spells the panel's own strings and re-derives the band
+    // per render without spending a worker run on it.
   }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
@@ -394,14 +392,15 @@ export default function CompareView({
   const [tableOpen, setTableOpen] = useState(false)
 
   // The session's unit, for the three strings that spell a quantity out: a
-  // slot's field labels, the roster's condition labels, and the out-of-band
-  // messages a slot's solve shows. It is a re-spelling throughout - the slot
-  // inputs it labels are unit-free (kg / mm / %), so switching units renames
-  // what is on screen and changes nothing it answers to.
+  // slot's field labels, the roster's condition labels, and the band a slot's
+  // panel shows when its conditions fall outside the form's gate. It is a
+  // re-spelling throughout - the slot inputs it labels are unit-free (kg / mm /
+  // %), so switching units renames what is on screen and changes nothing it
+  // answers to.
   const { units } = useUnits()
 
-  useSlotSolve(slotA, setSlotA, solvers[0], units)
-  useSlotSolve(slotB, setSlotB, solvers[1], units)
+  useSlotSolve(slotA, setSlotA, solvers[0])
+  useSlotSolve(slotB, setSlotB, solvers[1])
 
   /**
    * An empty slot follows the global water setting.
@@ -660,6 +659,7 @@ export default function CompareView({
               key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}#${units}`}
               label="A"
               slot={slotA}
+              band={slotBand(slotA, units)}
               record={recordA}
               onInputs={(inputs) => editInputs(0, inputs)}
               onMesh={(mesh) => attachMesh(0, mesh)}
@@ -671,6 +671,7 @@ export default function CompareView({
               key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}#${units}`}
               label="B"
               slot={slotB}
+              band={slotBand(slotB, units)}
               record={recordB}
               onInputs={(inputs) => editInputs(1, inputs)}
               onMesh={(mesh) => attachMesh(1, mesh)}

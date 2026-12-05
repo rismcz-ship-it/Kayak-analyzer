@@ -255,13 +255,19 @@ export default function ResultsPanel({ result, solvedWater, mesh, solving }: Res
 
         {shown && (
           <>
+            {/* The 100 mm ceiling is metric-native, the way TPC and the mm⁴
+                moments keep their metric spelling: it is a hull-class
+                criterion, not a measurement of this hull. Spelling it in the
+                session's unit rounds a 99.5 mm GM and the ceiling itself to
+                the same "3.9 in", and the note then says a value is under
+                itself. */}
             {shown.GM < 100 && (
               <Note tone={shown.GM < 0 ? 'bad' : 'warn'}>
                 {shown.GM < 0
                   ? `Negative stability — the hull does not right itself from upright.`
                   : shown.GM === 0
                     ? 'Zero stability — the hull holds upright but has no righting arm to return to.'
-                    : `Low initial stability — ${lengthMm(shown.GM)} is under ${lengthMm(100)}.`}
+                    : `Low initial stability — ${lengthMm(shown.GM)} is under 100 mm.`}
               </Note>
             )}
             {endTipFirst !== null && (

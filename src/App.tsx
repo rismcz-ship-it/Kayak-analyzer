@@ -109,9 +109,30 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // A NEW object per patch, never a mutation of the current one: the
   // write-through effect below compares IDENTITIES, so a patched-in-place bag
   // would leave the user's saved settings on disk one change behind forever.
+  //
+  // A units change re-spells the three field strings IN THE SAME UPDATE. The
+  // alternative - an effect watching `settings.units` - left a one-render
+  // window where the fields still held the OLD spelling while `parseInputs`
+  // above read them in the NEW unit: a metric session's `75` parsed as
+  // seventy-five POUNDS for one render, and the persist effect below can
+  // write exactly that mis-parse to storage. Two `setState` calls in one
+  // event handler batch into a single render, so folding the respell in
+  // closes the window - and it covers any future units control, not just the
+  // Settings page's. `respellInputFields` is the one place a typed value
+  // changes unit, and a partial or unparseable field passes through
+  // byte-identical, so nobody's typing is rewritten.
   const patchSettings = useCallback(
-    (patch: Partial<AppSettings>) => setSettings((prev) => ({ ...prev, ...patch })),
-    [],
+    (patch: Partial<AppSettings>) => {
+      const nextUnits = patch.units
+      if (nextUnits !== undefined && nextUnits !== settings.units) {
+        setInputs((fields) => ({
+          ...fields,
+          ...respellInputFields(fields, settings.units, nextUnits),
+        }))
+      }
+      setSettings((prev) => ({ ...prev, ...patch }))
+    },
+    [settings.units],
   )
 
   // Raw strings: what the user typed is state, the numbers are derived from
@@ -178,27 +199,6 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     if (initialSettings.current === settings) return
     void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
   }, [store, settings])
-
-  // The unit the three field strings were last spelled in, and the re-spell a
-  // units change owes them. Without it the boxes would keep the OLD spelling:
-  // a metric session's `75` would read as a seventy-five-POUND weight the
-  // moment the session switched, and nothing on screen would say so.
-  // `respellInputFields` is the one place a typed value changes unit, and it
-  // moves a complete, valid field by at most its display digit (75 kg becomes
-  // 165.3 lb, which parses back to 74.979 kg) — the documented lossy round
-  // trip, not a regression. A partial or unparseable field passes through
-  // byte-identical, so nobody's typing is rewritten mid-keystroke.
-  //
-  // An IDENTITY check on the units, not a counter: React StrictMode
-  // double-invokes mount effects in the dev build, and a counter would re-spell
-  // twice — the same lesson that shaped the write-through skip above.
-  const lastUnits = useRef(settings.units)
-  useEffect(() => {
-    const from = lastUnits.current
-    if (from === settings.units) return
-    lastUnits.current = settings.units
-    setInputs((prev) => ({ ...prev, ...respellInputFields(prev, from, settings.units) }))
-  }, [settings.units])
 
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)
@@ -580,8 +580,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       : null
   // Derived per render from the stamp against the form — nothing is stored
   // between them, and a units change cannot reach it (`SlotInputs` carries no
-  // unit system). With no stamp the look is 'off': quiet, and the button stays
-  // enabled so a first solve is still one click away.
+  // unit system). With no stamp the look is 'off': the accent-filled button,
+  // unchanged from before the indicator, and it stays enabled so a first solve
+  // is still one click away.
   const look = calculateLook(currentInputs, solvedInputs)
 
   // The one gate the Calculate button and the run share: a hull, a closed one,

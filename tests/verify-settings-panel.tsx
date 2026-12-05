@@ -354,13 +354,21 @@ const slotRecord = (heelDeg: number): RunRecord =>
     savedAt: 0,
   }) as unknown as RunRecord
 
-/** Render one slot panel, inside the provider that spells its fields. */
+/**
+ * Render one slot panel, inside the provider that spells its fields.
+ *
+ * `band` is null throughout: it is derived per render by CompareView from the
+ * conditions on screen (`compare.ts`'s `inputsProblem`, asserted in
+ * `verify-compare-conditions.ts` section 9), and this panel's job here is the
+ * unit the three FIELD STRINGS are spelled in.
+ */
 const renderSlot = (slot: SlotState, record: RunRecord | null): string =>
   renderToStaticMarkup(
     <UnitsProvider units="metric">
       <SlotPanel
         label="A"
         slot={slot}
+        band={null}
         record={record}
         onInputs={() => {}}
         onMesh={() => {}}

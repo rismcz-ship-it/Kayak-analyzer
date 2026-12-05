@@ -32,14 +32,14 @@
  * is why switching units can never move a stored number or fire the Compare
  * tab's out-of-date flag: a re-spelled field parses to the same value it
  * parsed to before, to within the display digit the spelling rounds to.
- * "75" respelled as "165.35 lb" parses back to 74.998 kg, not to 75.000 —
+ * "75" respelled as "165.3 lb" parses back to 74.98 kg, not to 75.000 —
  * lossy by design, because the display rounding is not the stored value.
  */
 import { fmt } from './format'
 import type { ScaleAdvice } from './geometry'
 import { DEFAULT_KG_MM } from './hydrostatics'
 import type { DefaultConditions, UnitSystem } from './settings'
-import { lengthMm, lengthMmFrom, lengthMmTo, massKgFrom, massKgTo } from './units'
+import { lengthMm, lengthMmFrom, lengthMmTo, MM_PER_INCH, massKgFrom, massKgTo } from './units'
 
 /**
  * Bounds for the three numeric inputs. Outside them there is no honest answer
@@ -195,7 +195,7 @@ function boundText(
  * session's own unit.
  *
  * One source for the two surfaces that quote a band: the form's own
- * `parseInputs` below, and `CompareView`'s `inputsProblem`, which gates a slot
+ * `parseInputs` below, and `compare.ts`'s `inputsProblem`, which gates a slot
  * on exactly the same rules. Two copies of "Target weight must be 44–441 lb."
  * would be two bounds free to drift apart, and the labels are spelled here
  * beside the numbers they belong to rather than read off `units.ts`, whose
@@ -232,7 +232,7 @@ export function rangeClauses(units: UnitSystem = 'metric'): {
  *
  * A COMPLETE, VALID field converts through the round trip `*From` → `*To`: the
  * number the user typed is read in the unit it was typed in, then written back
- * in the new one, so a 75 kg field leaves as "165.3" and returns as 74.8 —
+ * in the new one, so a 75 kg field leaves as "165.3" and returns as 74.98 —
  * lossy by design, because the display rounding is not the stored value.
  * Anything else passes through BYTE IDENTICAL: a partial ("7"), an unparseable
  * ("abc"), an empty field, or a number the shared predicate rejects. Rewriting
@@ -419,7 +419,7 @@ export function scaleNotice(
   if (advice.kind === 'small') {
     return (
       `Largest axis ${fmt(maxDim)} in the file's own units — too short for a kayak in mm, ` +
-      'and too long to be metres. If the STL is in cm or inches its lengths read 10× / 25.4× ' +
+      `and too long to be metres. If the STL is in cm or inches its lengths read 10× / ${MM_PER_INCH}× ` +
       'too small; rescale the mesh to mm.'
     )
   }

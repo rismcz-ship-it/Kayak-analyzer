@@ -13,6 +13,7 @@ import {
 import { fmt, signed } from '../lib/format'
 import type { GzMarks } from '../lib/gz-marks'
 import type { GZPoint } from '../lib/hydrostatics'
+import { lengthMmTo } from '../lib/units'
 import { useUnits } from './UnitsProvider'
 
 /**
@@ -166,6 +167,7 @@ export default function GzChart({
           <YAxis
             type="number"
             tick={{ fill: INK_3, fontSize: 11 }}
+            tickFormatter={(v: number) => fmt(lengthMmTo(v, units))}
             axisLine={{ stroke: LINE_2 }}
             label={{
               value: `GZ (${lengthUnit})`,

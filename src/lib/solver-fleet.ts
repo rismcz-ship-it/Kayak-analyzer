@@ -92,10 +92,12 @@ const terminateSlots = (slots: readonly WorkerSlot[]): void => {
  * posted. `alreadyPosted` is 0 whenever the fleet never started, so the normal
  * browser-without-worker case is exactly `solveTrim`'s own progress.
  *
- * `waterDensityKgM3` arrives ALREADY MAPPED from `solveInFleet`, which is the
- * only place `WATER_DENSITY_KG_PER_M3` is read: the two option builds (this one
- * and the coordinator's) then carry the same density by construction rather
- * than by each remembering to look it up. A request without a usable water
+ * `waterDensityKgM3` arrives ALREADY MAPPED by `solveInFleet`, the only place a
+ * solve's water kind becomes its density: the two option builds (this one and
+ * the coordinator's) then carry the same number by construction rather than by
+ * each remembering to look it up. The app's capacity warning maps the kind once
+ * more for its own litre ceiling, from the same constant, so the two mappings
+ * cannot drift from each other either. A request without a usable water
  * degrades to fresh water here, exactly as the solver's own default does.
  */
 const serialFallback = (

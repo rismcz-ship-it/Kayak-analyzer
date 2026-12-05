@@ -24,8 +24,8 @@
  * whole export surface so a helper cannot be added silently.
  */
 
-import { fmt } from './format.js'
-import type { UnitSystem } from './settings.js'
+import { fmt } from './format'
+import type { UnitSystem } from './settings'
 
 /** 1 inch = 25.4 mm exactly, by international definition since 1959. */
 export const MM_PER_INCH = 25.4
