@@ -153,11 +153,13 @@ check(
 // --- 5. the tolerance is INHERITED -----------------------------------------
 
 console.log('\n=== 5. the inherited tolerance ===')
-// One double ulp at each magnitude: the smallest difference a double can carry
-// at 75 kg and at 280 mm. `Number.EPSILON` (2.2e-16) alone is BELOW the ulp of
-// 75 (1.4e-14), so adding it to a number there changes nothing and the check
-// would silently be testing the rounding of `75 + 0.1` instead of the bound.
-const ULP_KG = 280 * Number.EPSILON
+// One double ulp at each field's OWN magnitude: the smallest difference a double
+// can carry at 75 kg, and at 280 mm. `Number.EPSILON` (2.2e-16) alone is BELOW
+// both (1.4e-14 at 75), so adding it to a number there changes nothing and the
+// check would silently be testing the rounding of `75 + 0.1` instead of the
+// bound.
+const ULP_KG = 75 * Number.EPSILON
+const ULP_MM = 280 * Number.EPSILON
 // Half a step: the display digit a typed field rounds to.
 check(
   calculateLook(at({ weightKg: 75 + 0.05 }), at()) === 'current',
@@ -177,11 +179,11 @@ check(
   'a stamp half a length display step away on KG reads current',
 )
 check(
-  calculateLook(at({ kgMm: 280 + LENGTH_DISPLAY_STEP_MM - ULP_KG }), at()) === 'current',
+  calculateLook(at({ kgMm: 280 + LENGTH_DISPLAY_STEP_MM - ULP_MM }), at()) === 'current',
   'a KG inside the step by one ulp still reads current',
 )
 check(
-  calculateLook(at({ kgMm: 280 + LENGTH_DISPLAY_STEP_MM + ULP_KG }), at()) === 'stale',
+  calculateLook(at({ kgMm: 280 + LENGTH_DISPLAY_STEP_MM + ULP_MM }), at()) === 'stale',
   'a stamp LENGTH_DISPLAY_STEP_MM + one ulp away on KG reads stale',
 )
 // LCG, the applied heel and the water are compared EXACTLY: any difference at
@@ -192,20 +194,28 @@ check(
 )
 check(calculateLook(at({ heelDeg: 1e-12 }), at()) === 'stale', 'a heel of 1e-12 degrees is stale')
 // The sweep: the flag is `sameSlotInputs` and nothing else, so over every delta
-// the two agree. A locally typed tolerance would diverge at one of these.
+// the two agree. A locally typed tolerance would diverge at one of these — which
+// is why every entry is an OFFSET from the base numbers and never a replacement
+// for them. `{ weightKg: 0.05 }` would move the weight to 0.05 kg, 75 kg away
+// from the stamp, and read stale under any bound whatsoever; `{ weightKg: 75 +
+// 0.05 }` is half a step away, and the entries either side of the step are the
+// ones that separate the shared bound from one typed locally.
 const deltas: Partial<SlotInputs>[] = [
   {},
-  { weightKg: 0.05 },
-  { weightKg: -0.05 },
-  { weightKg: MASS_DISPLAY_STEP_KG },
-  { weightKg: MASS_DISPLAY_STEP_KG + 1e-9 },
-  { weightKg: -MASS_DISPLAY_STEP_KG },
-  { weightKg: 0.11 },
-  { kgMm: LENGTH_DISPLAY_STEP_MM / 2 },
-  { kgMm: -LENGTH_DISPLAY_STEP_MM / 2 },
-  { kgMm: LENGTH_DISPLAY_STEP_MM + 1e-9 },
-  { kgMm: -LENGTH_DISPLAY_STEP_MM - 1e-9 },
-  { kgMm: 3 },
+  { weightKg: 75 + 0.05 },
+  { weightKg: 75 - 0.05 },
+  { weightKg: 75 + MASS_DISPLAY_STEP_KG - 1e-9 },
+  { weightKg: 75 + MASS_DISPLAY_STEP_KG },
+  { weightKg: 75 + MASS_DISPLAY_STEP_KG + 1e-9 },
+  { weightKg: 75 - MASS_DISPLAY_STEP_KG - 1e-9 },
+  { weightKg: 75 + 0.11 },
+  { kgMm: 280 + LENGTH_DISPLAY_STEP_MM / 2 },
+  { kgMm: 280 - LENGTH_DISPLAY_STEP_MM / 2 },
+  { kgMm: 280 + LENGTH_DISPLAY_STEP_MM - 1e-9 },
+  { kgMm: 280 + LENGTH_DISPLAY_STEP_MM },
+  { kgMm: 280 + LENGTH_DISPLAY_STEP_MM + 1e-9 },
+  { kgMm: 280 - LENGTH_DISPLAY_STEP_MM - 1e-9 },
+  { kgMm: 280 + 3 },
   { lcgPctLwl: 52.0000000001 },
   { lcgPctLwl: 51.9999999999 },
   { heelDeg: 0.001 },

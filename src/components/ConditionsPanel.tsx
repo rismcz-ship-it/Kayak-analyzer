@@ -19,29 +19,40 @@ const BRIGHT_LOOK =
  * The quiet look: the palette today's `disabled:` variants spell, promoted to
  * BASE classes. The variants stay too — while a solve is in flight the button is
  * disabled and must keep today's look exactly — but an enabled button now wears
- * them on its own. The hover, active and transition declarations are kept as
- * they are: they describe a CLICKABLE control, and both the quiet and the bright
- * look are clickable, so only the resting colour distinguishes them.
+ * them on its own.
+ *
+ * The hover is deliberately NOT the bright look's `hover:bg-accent-400`: the
+ * label here is `text-ink-3`, and #8b97a3 on #6fb2e8 is about 1.3:1 — the words
+ * vanish under the pointer. An accent hover would also paint the quiet button
+ * the same hue as a stale one exactly when the pointer is on it, destroying the
+ * signal this look carries. So the hover steps one quiet token along
+ * (`bg-line-2` + `text-ink-2`), which keeps the control visibly clickable
+ * without borrowing the accent.
  */
 const QUIET_LOOK =
-  'ml-auto h-8 rounded-md border border-line-2 bg-panel-2 px-4 text-[13px] font-semibold text-ink-3 transition-colors hover:bg-accent-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:border disabled:border-line-2 disabled:bg-panel-2 disabled:text-ink-3'
+  'ml-auto h-8 rounded-md border border-line-2 bg-panel-2 px-4 text-[13px] font-semibold text-ink-3 transition-colors hover:bg-line-2 hover:text-ink-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:border disabled:border-line-2 disabled:bg-panel-2 disabled:text-ink-3'
 
 /**
  * The three looks, all of them styles that already exist — no new colour, no
  * new size, no text or label change.
  *
- * 'off' and 'stale' share one string on purpose. With no stamp on screen there
- * is no signal to give, so the button keeps the bright primary look; an
- * out-of-date stamp paints the SAME bright look, because the button is both the
- * signal and the fix. 'current' is the quiet third state: re-solving the same
- * thing is idempotent, so the button stays enabled and clickable rather than
- * wearing the disabled look while it still works.
+ * 'off' and 'stale' share one string on purpose — a decision recorded in the
+ * plan and the design spec, not an implementation detail. The QUIET look means
+ * "the answer on screen is current, nothing to do" and the BRIGHT look means
+ * "press Calculate". So 'off' — nothing solved yet, or a result just cleared by
+ * a mesh load, an error or a cancel — keeps the bright primary look: greying the
+ * primary call to action before the first solve, and again after every mesh
+ * load, reads as a broken app, which is the same argument that keeps 'current'
+ * clickable. An out-of-date stamp paints the SAME bright look, because the
+ * button is both the signal and the fix; what an edit changes is
+ * solved-quiet into stale-bright.
  *
  * `disabled` is a separate axis and stays exactly `!canCalculate`: open edges, a
  * bad number, a missing hull and a solve in flight are about the app's ability
- * to run, never about whether the answer on screen is current. While a solve is
- * in flight the stamp has not moved, so the look is 'current' AND disabled —
- * which renders exactly like today.
+ * to run, never about whether the answer on screen is current. In flight the
+ * button is disabled, so the `disabled:` variants outrank whichever base look
+ * the comparison picked — 'stale' when the press followed an edit, otherwise
+ * 'current' — and it renders exactly like today.
  */
 const LOOK_CLASSES: Record<CalculateLook, string> = {
   off: BRIGHT_LOOK,
