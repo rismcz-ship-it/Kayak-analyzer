@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useContext, useMemo } from 'react'
 import type { UnitSystem } from '../lib/settings'
-import { areaMm2, lengthMm, massKg, volumeLiters } from '../lib/units'
+import { areaMm2, areaSpec, lengthMm, massKg, volumeLiters } from '../lib/units'
 
 /**
  * The session's unit system, and the readouts bound to it.
@@ -12,11 +12,12 @@ import { areaMm2, lengthMm, massKg, volumeLiters } from '../lib/units'
  * panel converting a draft and not its freeboard is two answers for one hull,
  * and nothing on screen would show the difference.
  *
- * The four formatters are the `units.ts` helpers with the session's unit
+ * The five formatters are the `units.ts` helpers with the session's unit
  * already applied, so a component calls `lengthMm(draftMm)` and cannot format a
  * number in one system and label it in another. Each takes the same optional
  * `digits` the helper does, because a readout occasionally wants more than the
- * default one.
+ * default one — `areaSpec` carries a default of its own per branch (m² at
+ * three, in² at two), which is the helper's business and not the caller's.
  */
 export interface SessionUnits {
   units: UnitSystem
@@ -24,6 +25,7 @@ export interface SessionUnits {
   massKg: (v: number, digits?: number) => string
   volumeLiters: (v: number, digits?: number) => string
   areaMm2: (v: number, digits?: number) => string
+  areaSpec: (v: number, digits?: number) => string
 }
 
 /**
@@ -39,6 +41,7 @@ const METRIC_UNITS: SessionUnits = {
   massKg: (v, digits) => massKg(v, 'metric', digits),
   volumeLiters: (v, digits) => volumeLiters(v, 'metric', digits),
   areaMm2: (v, digits) => areaMm2(v, 'metric', digits),
+  areaSpec: (v, digits) => areaSpec(v, 'metric', digits),
 }
 
 const UnitsContext = createContext<SessionUnits>(METRIC_UNITS)
@@ -60,6 +63,7 @@ export function UnitsProvider({ units, children }: { units: UnitSystem; children
       massKg: (v, digits) => massKg(v, units, digits),
       volumeLiters: (v, digits) => volumeLiters(v, units, digits),
       areaMm2: (v, digits) => areaMm2(v, units, digits),
+      areaSpec: (v, digits) => areaSpec(v, units, digits),
     }),
     [units],
   )

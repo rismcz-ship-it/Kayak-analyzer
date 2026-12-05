@@ -157,17 +157,15 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
   }, [showAll])
 
   const marks = shown ? gzMarks(shown.gzCurve) : null
-  const { units, lengthMm, massKg, volumeLiters, areaMm2 } = useUnits()
+  const { units, lengthMm, massKg, volumeLiters, areaSpec } = useUnits()
   // Two labels and one area spelling, written once for the whole panel. They
   // are LAYOUT, not arithmetic: every conversion below goes through the bound
   // helpers above, and these name the suffix those helpers append so a `Key`
   // row's number and its unit are spelled by one source rather than two.
   const lengthUnit = units === 'imperial' ? 'in' : 'mm'
-  // The two area rows. Metric reports m² at three decimals, which is the
-  // magnitude this app works in; imperial reports the SAME area in square
-  // inches at two, through the helper's own square-inch factor.
-  const area = (mm2: number): string =>
-    units === 'metric' ? `${fmt(mm2 / 1e6, 3)} m²` : areaMm2(mm2, 2)
+  // The two area rows: m² in a metric session, square inches in an imperial
+  // one, from the bound `areaSpec` — which is why no division is typed here.
+  const area = areaSpec
   const endTip = shown?.endTipImmersionDeg ?? null
   const endTipFirst =
     shown && marks ? endTipWetsBeforeVanishing(shown.endTipImmersionDeg, marks) : null
@@ -372,7 +370,7 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
               <Row label="KG (keel→gravity)" value={lengthMm(shown.kgMm)} />
               <Row label="Initial stability (GM)" value={lengthMm(shown.GM)} accent />
               {/* A second moment of area is not a US-customary figure, and
-                  `areaMm2` applied to it would be plain wrong (it is an area
+                  `areaSpec` applied to it would be plain wrong (it is an area
                   SQUARED, an L⁴): it keeps `sci` and its mm⁴ label. */}
               <Row
                 label="Waterplane I_y (longitudinal)"

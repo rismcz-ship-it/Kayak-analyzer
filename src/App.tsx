@@ -321,10 +321,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
           )
         }
         if (!Number.isFinite(weightKg) || weightKg <= 0) {
-          throw new Error(`Target weight must be > 0 kg (got ${String(weightKg)}).`)
+          throw new Error(`Target weight must be > 0 (got ${massKg(weightKg, settings.units)}).`)
         }
         if (!Number.isFinite(kgMm) || kgMm <= 0) {
-          throw new Error(`KG must be > 0 mm (got ${String(kgMm)}).`)
+          throw new Error(`KG must be > 0 (got ${lengthMm(kgMm, settings.units)}).`)
         }
         // The solve runs in a worker: the main thread stays free to render the
         // hull and the progress bar while the waterplane sweep works.
@@ -420,10 +420,11 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
         setProgress(null)
       }
     },
-    // settings.water is read inside because this closure hands it to the
-    // worker and to the record's stamp; naming it here keeps a settings
-    // change from being invisible to the next run.
-    [addRecord, settings.water],
+    // settings.water and settings.units are read inside because this closure
+    // hands the water to the worker and to the record's stamp, and spells the
+    // two guard messages' values in the session's own unit; naming both here
+    // keeps a settings change from being invisible to the next run.
+    [addRecord, settings.water, settings.units],
   )
 
   const calculateDraft = useCallback(() => {

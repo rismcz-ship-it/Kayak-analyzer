@@ -43,9 +43,10 @@
 //     metric suffix.
 //
 // What this suite does NOT cover, and says so rather than pretending: the
-// readouts themselves. No component calls this module yet - Task 5 wires
-// it - so the panels, their digits and their labels stay covered by
-// typecheck, `biome check` and a read-through until then.
+// readouts themselves. Task 5 wires this module into eleven components, but
+// which panel shows which figure, at how many digits, stays covered by
+// typecheck, `biome check` and a read-through - this suite pins the module's
+// arithmetic, not the panels' layout.
 //
 // Run: npm.cmd exec -- tsx tests/verify-units.ts
 
@@ -56,6 +57,7 @@ import * as units from '../src/lib/units.js'
 const {
   areaMm2,
   areaMm2To,
+  areaSpec,
   KG_PER_POUND,
   lengthMm,
   lengthMmFrom,
@@ -65,6 +67,7 @@ const {
   massKgFrom,
   massKgTo,
   MM_PER_INCH,
+  MM_PER_METRE,
   volumeLiters,
   volumeLitersTo,
 } = units
@@ -149,6 +152,34 @@ check(
   'areaMm2(1000, imperial, 2) spells "1.55 in²"',
   areaMm2(1000, 'imperial', 2),
 )
+// The SI prefix is exact like the three above and has ONE consumer:
+// `areaSpec`, whose metric branch is m² rather than the identity - the one
+// readout where the app's own unit is not the readable one. A 1e6 typed at
+// the two area rows would be a fourth factor free to drift, so the square is
+// derived from the exported prefix here exactly as the inch square is above.
+check(MM_PER_METRE === 1000, '1 m = 1000 mm exactly', String(MM_PER_METRE))
+check(
+  MM_PER_METRE * MM_PER_METRE === 1e6,
+  'the derived square is 1e6 mm2 per m2',
+  String(MM_PER_METRE * MM_PER_METRE),
+)
+// Both branches by string, which holds the default digits as well as the
+// arithmetic: metric at three, imperial at two, over the SAME area.
+check(
+  areaSpec(2_714_400, 'metric') === '2.714 m²',
+  'areaSpec(2_714_400, metric) spells "2.714 m²" at its own three digits',
+  areaSpec(2_714_400, 'metric'),
+)
+check(
+  areaSpec(2_714_400, 'imperial') === '4,207.33 in²',
+  'areaSpec(2_714_400, imperial) spells the SAME area "4,207.33 in²" at its own two',
+  areaSpec(2_714_400, 'imperial'),
+)
+check(
+  areaSpec(1_000_000, 'metric') === '1 m²',
+  'the metric digits are a maximum - fmt drops the zeros, so 1 m2 is not "1.000 m²"',
+  areaSpec(1_000_000, 'metric'),
+)
 // Volume, same shape against its own named factor.
 check(
   volumeLitersTo(100, 'imperial') === 100 / LITERS_PER_US_GALLON,
@@ -182,8 +213,10 @@ const surface = [
   'KG_PER_POUND',
   'LITERS_PER_US_GALLON',
   'MM_PER_INCH',
+  'MM_PER_METRE',
   'areaMm2',
   'areaMm2To',
+  'areaSpec',
   'lengthMm',
   'lengthMmFrom',
   'lengthMmTo',
@@ -196,7 +229,7 @@ const surface = [
 const exported = Object.keys(units).sort()
 check(
   exported.join(',') === surface.join(','),
-  'the module exports exactly the names the plan pins - the three factors, the six plain numbers and the four readout strings',
+  'the module exports exactly the names the plan pins - the three factors, the SI prefix, the six plain numbers and the five readout strings',
   exported.join(','),
 )
 const asRecord = units as unknown as Record<string, unknown>

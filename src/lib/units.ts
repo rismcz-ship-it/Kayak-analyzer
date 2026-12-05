@@ -13,9 +13,10 @@
  * reference system and never a conversion of one.
  *
  * Each string helper is one line over its plain-number twin: `fmt` of the
- * converted number, then the unit's own suffix. `digits` is therefore the
- * ONLY rounding that happens in this module, and there is exactly one
- * arithmetic path to test.
+ * converted number, then the unit's own suffix — `areaSpec` excepted, whose
+ * metric branch is m² rather than the identity and whose two branches carry
+ * their own default digits. `digits` is therefore the only rounding that
+ * happens in this module, and there is exactly one arithmetic path to test.
  *
  * What is deliberately absent: a mm⁴ second moment and tonnes-per-centimetre
  * immersion are not US-customary figures, so they keep their metric label and
@@ -34,6 +35,15 @@ export const KG_PER_POUND = 0.45359237
 
 /** 1 US gallon = 3.785411784 litres exactly - not the rounded 3.785. */
 export const LITERS_PER_US_GALLON = 3.785411784
+
+/**
+ * Millimetres in a metre - the SI prefix, exact like the three above. It
+ * exists for ONE readout: the two area rows report m², because a waterplane
+ * area in mm² is a seven-digit number nobody reads. `areaSpec` below is the
+ * only place that divides by its square, so no fourth conversion factor is
+ * exported and none can drift.
+ */
+export const MM_PER_METRE = 1000
 
 /**
  * Millimetres to the unit's own length. Metric is the identity: the solver,
@@ -111,4 +121,20 @@ export function volumeLiters(v: number, units: UnitSystem, digits = 1): string {
 /** An area readout, one line over `areaMm2To`. */
 export function areaMm2(v: number, units: UnitSystem, digits = 1): string {
   return `${fmt(areaMm2To(v, units), digits)} ${units === 'imperial' ? 'in²' : 'mm²'}`
+}
+
+/**
+ * The two area rows, which report SQUARE METRES and square inches rather than
+ * mm² and square inches: a waterplane area in mm² is a seven-digit number and
+ * a wetted surface one is eight, and the one readout where the app's own unit
+ * is not the readable one. Metric divides by the square of `MM_PER_METRE` and
+ * reports three decimals; imperial takes the SAME area in square inches at
+ * two, through `areaMm2To`'s own square. This is the only string helper whose
+ * metric branch is not the identity, so the division lives here rather than at
+ * the two call sites that wanted it.
+ */
+export function areaSpec(v: number, units: UnitSystem, digits?: number): string {
+  return units === 'imperial'
+    ? `${fmt(areaMm2To(v, units), digits ?? 2)} in²`
+    : `${fmt(v / (MM_PER_METRE * MM_PER_METRE), digits ?? 3)} m²`
 }

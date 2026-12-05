@@ -31,7 +31,9 @@
  * `respellInputFields` is the single place a typed value changes unit, which
  * is why switching units can never move a stored number or fire the Compare
  * tab's out-of-date flag: a re-spelled field parses to the same value it
- * parsed to before.
+ * parsed to before, to within the display digit the spelling rounds to.
+ * "75" respelled as "165.35 lb" parses back to 74.998 kg, not to 75.000 —
+ * lossy by design, because the display rounding is not the stored value.
  */
 import { fmt } from './format'
 import type { ScaleAdvice } from './geometry'
