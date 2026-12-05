@@ -120,9 +120,18 @@ export function slotConditions(
  *
  * It is a DISPLAY tolerance, not a solver one: the solver keeps its own
  * resolution, and the roster's identity - `conditionsDiffer`,
- * `recordFingerprint` - stays EXACT and is deliberately untouched. The 0.1 kg
- * bound sits below the Difference block's 0.5 kg SIGNIFICANT threshold, so the
- * two gates cannot disagree about whether a mass difference matters.
+ * `recordFingerprint` - stays EXACT and is deliberately untouched.
+ *
+ * Each bound is the WIDER of the two systems' display steps (0.1 kg against
+ * 0.1 lb, 2.54 mm against 0.1 mm): the comparison is between two SlotInputs
+ * and carries no session unit, so one bound has to cover an imperial round
+ * trip in a metric session and the reverse. The MASS bound also sits below the
+ * Difference block's 0.5 kg SIGNIFICANT, so the two gates cannot disagree
+ * about whether a mass difference matters. The LENGTH bound claims no such
+ * match - 2.54 mm is above the length SIGNIFICANT - because it is a round-trip
+ * cover, not a significance statement: a length difference inside it either
+ * left the display through a field round trip, or it is mid-solve, where the
+ * in-flight flag already raises the stale marker on its own.
  */
 export function sameSlotInputs(a: SlotInputs, b: SlotInputs): boolean {
   return (

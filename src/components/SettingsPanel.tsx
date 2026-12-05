@@ -286,34 +286,37 @@ export default function SettingsPanel({ settings, onChange }: SettingsPanelProps
         </Group>
 
         <Group title="Models folder">
-          <div className="flex items-center gap-2">
-            <input
-              id="settings-models-path"
-              type="text"
-              value={settings.modelsPath}
-              onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                onChange({ modelsPath: e.target.value })
-              }
-              placeholder="Not set — the dialog opens where it last did"
-              className="h-8 min-w-0 flex-1 rounded-md border border-line-2 bg-panel px-2 font-mono text-[12px] text-ink outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-accent-500/15"
-            />
-            <button
-              type="button"
-              onClick={() => void browse()}
-              disabled={!desktop}
-              title={
-                desktop
-                  ? 'Choose the folder the STL dialog opens in'
-                  : 'Desktop app only — the browser cannot see folders'
-              }
-              className="h-8 shrink-0 rounded-md border border-line-2 px-3 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-            >
-              Browse
-            </button>
-          </div>
-          <p className="mt-1 text-[11px] leading-snug text-ink-3">
-            The folder the desktop app's STL dialog starts in. Empty means the system default.
-          </p>
+          <Row
+            id="settings-models-path"
+            label="STL dialog start folder"
+            note="The folder the desktop app's STL dialog starts in. Empty means the system default."
+          >
+            <div className="flex items-center gap-2">
+              <input
+                id="settings-models-path"
+                type="text"
+                value={settings.modelsPath}
+                onChange={(e: ChangeEvent<HTMLInputElement>) =>
+                  onChange({ modelsPath: e.target.value })
+                }
+                placeholder="Not set — the dialog opens where it last did"
+                className="h-8 min-w-0 flex-1 rounded-md border border-line-2 bg-panel px-2 font-mono text-[12px] text-ink outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-accent-500/15"
+              />
+              <button
+                type="button"
+                onClick={() => void browse()}
+                disabled={!desktop}
+                title={
+                  desktop
+                    ? 'Choose the folder the STL dialog opens in'
+                    : 'Desktop app only — the browser cannot see folders'
+                }
+                className="h-8 shrink-0 rounded-md border border-line-2 px-3 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                Browse
+              </button>
+            </div>
+          </Row>
           {!desktop && (
             <p className="mt-2 text-[11px] leading-snug text-ink-3">
               Desktop app only — the browser cannot see folders, so Browse is disabled here.

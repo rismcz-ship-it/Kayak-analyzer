@@ -181,13 +181,20 @@ export default function SlotPanel({
   const massUnit = units === 'imperial' ? 'lb' : 'kg'
   const lengthUnit = units === 'imperial' ? 'in' : 'mm'
   const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(slot.inputs, units))
-  const [heelDeg, setHeelDeg] = useState(() => record?.inputs.heelDeg ?? 0)
+  // The same source for the heel, and it matters: `slot.inputs.heelDeg` IS the
+  // record's heel on a pick (a pick copies the record's conditions into the
+  // slot), and afterwards it is the angle the slot is ACTUALLY solving at.
+  // Reading the record here instead showed a heel the slot was not solving at
+  // on every remount - and CompareView keys this panel on the session's units,
+  // so a units switch remounts it - while the next field commit emitted the
+  // record's 0, silently dropping an applied heel.
+  const [heelDeg, setHeelDeg] = useState(() => slot.inputs.heelDeg)
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
-  // toggle off the slot solves at 0 whatever the slider last read. A restored
-  // record picks the toggle up from its own heel - a non-zero one could only
-  // have been written with the toggle on, which is the same rule
-  // `readStoredInputs` boots the home form with.
-  const [showHeel, setShowHeel] = useState(() => (record?.inputs.heelDeg ?? 0) !== 0)
+  // toggle off the slot solves at 0 whatever the slider last read. The toggle
+  // opens the way the SLOT's heel says: a non-zero one could only have been
+  // carried in with the toggle on, which is the same rule `readStoredInputs`
+  // boots the home form with.
+  const [showHeel, setShowHeel] = useState(() => slot.inputs.heelDeg !== 0)
   // The STL that does not hash to this record's, awaiting an explicit choice.
   const [mismatch, setMismatch] = useState<LoadedMesh | null>(null)
   /**
