@@ -1,0 +1,302 @@
+// The Settings page: `src/components/SettingsPanel.tsx`.
+//
+// Why this suite exists. `verify-settings.ts` pins the settings BAG - what a
+// stored file is allowed to mean, and what it degrades to when hostile. It
+// says so itself: the JSX is out of its reach. This suite closes that hole,
+// because the page is where three of the settings become claims about the
+// SCREEN, and each of the three has a way of being wrong that typecheck and
+// `biome check` cannot see:
+//
+//  1. THE DEFAULT-CONDITION FIELDS SEED FROM THE BAG, IN THE SESSION'S UNIT.
+//     A field seeded from `DEFAULT_SETTINGS` rather than from the bag would
+//     read 75 kg in a session that had chosen 90 kg, and would read the same
+//     numbers whichever unit system the page was rendered in - a metric
+//     session's `280` sitting in a box labelled `in`. Both are pinned below,
+//     through a second bag and through both unit systems.
+//
+//  2. THE WATER LINE QUOTES THE SOLVER'S OWN DENSITY. A typed "1025" beside a
+//     solver that later reads a different table is two densities for one
+//     hull, so the expected string is built from
+//     `WATER_DENSITY_KG_PER_M3` exactly as the page builds it.
+//
+//  3. THE PAGE RE-SOLVES NOTHING. It mutates a bag; the pose on screen is
+//     taken up by the next solve. A Calculate button on this page - or a
+//     second button of any kind - would be the claim that changing a
+//     preference re-solves a hull.
+//
+// What this suite does NOT cover, and says so rather than pretending: driving
+// the dropdowns. `renderToStaticMarkup` is a single static render, so there is
+// no state to carry between renders and no way to fire a change event - the
+// units-change re-spell inside the page (`respellInputFields`, the F6 fold)
+// stays covered by `verify-inputs.ts`, which pins that function, and by a
+// read-through. What IS covered is what a user sees the moment the page opens,
+// which is where a mislabelled or mis-seeded field does its damage.
+//
+// The page is rendered inside `UnitsProvider`, exactly as `App.tsx` mounts it,
+// because `useUnits()` is where the labels and the spellings come from.
+//
+// Run: npm.cmd exec -- tsx tests/verify-settings-panel.tsx
+
+import { WATER_DENSITY_KG_PER_M3 } from '../src/lib/hydrostatics.js'
+import type { AppSettings } from '../src/lib/settings.js'
+
+let checks = 0
+let fails = 0
+function check(ok: boolean, label: string, detail = ''): void {
+  checks++
+  if (ok) {
+    console.log(`  ok   ${label}`)
+  } else {
+    fails++
+    console.log(`  FAIL ${label}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+// tsx compiles the src components with the CLASSIC JSX transform, which emits
+// `React.createElement`, so the component module looks for a global `React`
+// when it is evaluated. It has to exist before that, hence the dynamic imports
+// rather than top-level ones - the precedent is `verify-compare-display.ts`
+// §5. `SettingsPanel` loads the host module (`isDesktop`, `pickModelsFolder`)
+// and the solver's density table; neither touches a browser global at import
+// time, so the page renders in Node.
+const reactModule = await import('react')
+;(globalThis as { React?: unknown }).React = reactModule
+const { renderToStaticMarkup } = await import('react-dom/server')
+const { default: SettingsPanel } = await import('../src/components/SettingsPanel.js')
+const { UnitsProvider } = await import('../src/components/UnitsProvider.js')
+const { isDesktop } = await import('../src/lib/host.js')
+
+/**
+ * A settings bag with anything of it overridden. The defaults are the frozen
+ * ones - fresh water, metric, 75 kg / LCG 52 % / KG 280 mm - because that is
+ * the bag the published baseline is reachable with, so rendering it is the
+ * case that matters most.
+ */
+function bag(patch: Partial<AppSettings> = {}): AppSettings {
+  const base: AppSettings = {
+    water: 'fresh',
+    units: 'metric',
+    defaults: { weightKg: 75, lcgPctLwl: 52, kgMm: 280 },
+    modelsPath: '',
+  }
+  return {
+    ...base,
+    ...patch,
+    defaults: { ...base.defaults, ...(patch.defaults ?? {}) },
+  }
+}
+
+/** Render the page for one bag, inside the provider that bag asks for. */
+const render = (settings: AppSettings): string =>
+  renderToStaticMarkup(
+    <UnitsProvider units={settings.units}>
+      <SettingsPanel
+        settings={settings}
+        // Nothing here clicks anything, so the callback is never invoked.
+        onChange={() => {}}
+      />
+    </UnitsProvider>,
+  )
+
+// --- 1. four groups, and the water the bag names ----------------------------
+
+console.log('\n=== 1. four groups, and the water the bag names ===')
+
+const fresh = render(bag())
+
+for (const title of ['Water', 'Units', 'Default conditions', 'Models folder']) {
+  check(fresh.includes(`>${title}</p>`), `the page has a ${title} group`)
+}
+
+check(
+  fresh.includes('>Fresh water</option>') === true &&
+    fresh.includes('>Salt water</option>') === true,
+  'the water dropdown offers both waters',
+)
+check(
+  fresh.includes('value="fresh" selected') === true,
+  "the dropdown shows the bag's water as the selected one",
+  fresh.includes('value="fresh"') ? '' : 'no fresh option at all',
+)
+
+// The density is quoted from the solver's table, never typed: the expected
+// string is assembled here the same way the page assembles it.
+check(
+  fresh.includes(`Fresh water, \u03c1 ${WATER_DENSITY_KG_PER_M3.fresh} kg/m\u00b3`),
+  'the water line quotes the fresh density from the solver table',
+)
+check(
+  fresh.includes('the next solve uses it') === true,
+  'the water line says the NEXT solve uses it',
+)
+check(
+  fresh.includes('Nothing here re-solves anything by itself') === true,
+  'the page states it re-solves nothing',
+)
+
+const salt = render(bag({ water: 'salt' }))
+check(
+  salt.includes(`Salt water, \u03c1 ${WATER_DENSITY_KG_PER_M3.salt} kg/m\u00b3`),
+  'a salt bag quotes the salt density',
+)
+check(
+  salt.includes('Fresh water, \u03c1') === false,
+  'a salt bag does not also quote the fresh density',
+)
+check(salt.includes('value="salt" selected') === true, 'a salt bag selects the salt option')
+
+// --- 2. the units dropdown ---------------------------------------------------
+
+console.log('\n=== 2. the units dropdown ===')
+
+check(
+  fresh.includes('>Metric (kg, mm)</option>') === true &&
+    fresh.includes('>Imperial (lb, in)</option>') === true,
+  'the units dropdown offers both systems',
+)
+check(fresh.includes('value="metric" selected') === true, 'a metric bag selects the metric option')
+check(
+  fresh.includes('Changes how the app reads out and what it may type') === true,
+  'the units line says what it changes',
+)
+check(
+  fresh.includes('It does not change a solved result') === true,
+  'the units line says it does not change a solved result',
+)
+
+// --- 3. the default conditions ----------------------------------------------
+
+console.log('\n=== 3. the default conditions ===')
+
+const metricFields = [
+  { id: 'settings-weight', label: 'Target weight', unit: 'kg', seed: '75' },
+  { id: 'settings-lcg', label: 'LCG from bow', unit: '%', seed: '52' },
+  { id: 'settings-kg', label: 'KG above keel', unit: 'mm', seed: '280' },
+]
+for (const field of metricFields) {
+  check(fresh.includes(`for="${field.id}"`) === true, `${field.label}: the field has its id`)
+  check(fresh.includes(`>${field.label}</label>`) === true, `${field.label}: the label reads`)
+  check(fresh.includes(`id="${field.id}"`) === true, `${field.label}: the input carries the id`)
+  check(
+    fresh.includes(`>${field.unit}</span>`) === true,
+    `${field.label}: labelled in ${field.unit}`,
+  )
+  check(
+    fresh.includes(`id="${field.id}" type="text" inputMode="decimal" class=`) === true,
+    `${field.label}: a text input, not a number spinner`,
+  )
+}
+
+// The seeded strings: the frozen defaults in a metric session are the frozen
+// numbers, unchanged.
+for (const field of metricFields) {
+  check(
+    fresh.includes(`id="${field.id}" type="text" inputMode="decimal"`) === true &&
+      fresh.includes(`value="${field.seed}"`) === true,
+    `${field.label}: seeded from the bag as ${field.seed}`,
+  )
+}
+check(
+  fresh.includes('Starting values for a new session and each empty Compare slot') === true,
+  'the note says these are starting values, not a change to what is on screen',
+)
+
+// THE IMPERIAL SESSION, SAME BAG. This is the check that matters: the stored
+// 75 kg and 280 mm must be SPELLED, not re-defaulted, so an imperial session
+// opens on 165.3 lb / 52 % / 11.0 in rather than on 75 "pounds". LCG is a
+// ratio and keeps its percent in either system.
+const imperial = render(bag({ units: 'imperial' }))
+const imperialSeeds = [
+  { id: 'settings-weight', unit: 'lb', seed: '165.3' },
+  { id: 'settings-lcg', unit: '%', seed: '52' },
+  { id: 'settings-kg', unit: 'in', seed: '11' },
+]
+for (const field of imperialSeeds) {
+  check(
+    imperial.includes(`id="${field.id}"`) === true &&
+      imperial.includes(`>${field.unit}</span>`) === true,
+    `imperial: ${field.id} is labelled in ${field.unit}`,
+  )
+  check(
+    imperial.includes(`value="${field.seed}"`) === true,
+    `imperial: ${field.id} seeds ${field.seed}`,
+  )
+}
+check(
+  imperial.includes('value="imperial" selected') === true,
+  'imperial: the units option is selected',
+)
+check(
+  imperial.includes('value="75"') === false && imperial.includes('value="280"') === false,
+  'imperial: no metric number is left in a box',
+)
+
+// A SECOND BAG, so none of the seeds above can be `DEFAULT_SETTINGS` spelled
+// by luck: 90 kg / 45 % / 200 mm in the same imperial session.
+const other = render(
+  bag({ units: 'imperial', defaults: { weightKg: 90, lcgPctLwl: 45, kgMm: 200 } }),
+)
+check(other.includes('value="198.4"') === true, 'a 90 kg bag seeds 198.4 lb', other)
+check(other.includes('value="45"') === true, 'a 45 % bag seeds 45')
+check(other.includes('value="7.9"') === true, 'a 200 mm bag seeds 7.9 in')
+
+// A valid bag shows no field error: the messages come from `parseInputs`, and
+// a page that shouted at the frozen defaults would be unusable.
+check(
+  fresh.includes('role="alert"') === false && imperial.includes('role="alert"') === false,
+  'a valid bag brings up no field error',
+)
+
+// --- 4. the models folder ----------------------------------------------------
+
+console.log('\n=== 4. the models folder ===')
+
+check(fresh.includes('id="settings-models-path"') === true, 'the models folder has its field')
+check(fresh.includes('value=""') === true, 'an unset folder renders an empty field')
+check(
+  fresh.includes('placeholder="Not set') === true,
+  'an empty folder says the dialog opens where it last did',
+)
+
+const pathed = render(bag({ modelsPath: 'C:\\hulls' }))
+check(pathed.includes('value="C:\\hulls"') === true, 'a set folder is shown in the field', pathed)
+
+check(fresh.includes('>Browse</button>') === true, 'the folder has a Browse button')
+// No desktop in this render - Node has no Tauri shell, so `isDesktop()` is
+// false and the page must say so, with the button that cannot work disabled.
+check(isDesktop() === false, 'this render is not a desktop session', String(isDesktop()))
+check(fresh.includes('Desktop app only') === true, 'the page says it is desktop-only here')
+check(
+  fresh.includes('the browser cannot see folders') === true,
+  'and says why — the browser cannot see folders',
+)
+check(
+  fresh.includes('>Browse</button>') === true &&
+    fresh.includes('<button type="button" disabled=""') === true,
+  'Browse is disabled when there is no desktop',
+)
+check(
+  // Quoted in two pieces: React escapes the apostrophe in SSR, so a single
+  // literal here would have to spell the entity to match the markup.
+  fresh.includes('The folder the desktop app') === true &&
+    fresh.includes('STL dialog starts in') === true,
+  "the folder says what it is for — the STL dialog's start folder",
+)
+
+// --- 5. what the page does NOT offer ----------------------------------------
+
+console.log('\n=== 5. what the page does not offer ===')
+
+check(fresh.includes('Calculate') === false, 'the page offers no Calculate')
+check(fresh.includes('type="submit"') === false, 'and no submit control')
+// One button, and it is Browse: the whole page writes into the bag and leaves
+// the solving to the other two tabs.
+const buttons = fresh.split('<button').length - 1
+check(buttons === 1, 'the page mounts exactly one button — Browse', String(buttons))
+check(fresh.includes('kayak-analyzer.settings.v1') === false, 'the page shows no storage key')
+
+console.log(
+  fails === 0
+    ? `\nALL ${checks} SETTINGS PAGE CHECKS PASS`
+    : `\n${fails} OF ${checks} CHECK(S) FAILED`,
+)
+process.exit(fails === 0 ? 0 : 1)

@@ -19,7 +19,12 @@
 //     single file, no directories, `.stl` only - and the result is
 //     `{ name, sizeBytes, path }`, where `size_bytes` arrives snake_case from
 //     Rust and must be MAPPED, not passed through. Upload.tsx enforces the
-//     25 MB cap from `sizeBytes`, so a slip there is silent.
+//     25 MB cap from `sizeBytes`, so a slip there is silent. The Settings
+//     page's models folder rides the SAME dialog as `defaultPath`, so it is
+//     pinned here too: present on the call that supplied it, ABSENT on the
+//     no-argument call every other picker site makes. `pickModelsFolder` is
+//     the other direction through the same plugin - a DIRECTORY dialog that
+//     answers one path and nothing else.
 //
 //  3. THE CANCELLED PICK. A cancelled dialog resolves null, and null must not
 //     reach `stl_meta`: the browser path treats "no file" as a no-op, so this
@@ -66,6 +71,7 @@ import {
   isDesktop,
   loadSettingsStore,
   localTransport,
+  pickModelsFolder,
   pickStl,
   readStlBytes,
   type SettingsTransport,
@@ -282,6 +288,118 @@ console.log('\n=== pickStl: the dialog, the meta command, the bytes ===')
     plural === null && calls.every((c) => c.cmd !== 'stl_meta'),
     `-> ${JSON.stringify(plural)}`,
   )
+}
+
+{
+  // The Settings page's models folder reaches the dialog as `defaultPath`, and
+  // ONLY on a call that supplied one: the no-argument call every other picker
+  // site makes must keep the exact options it has always had, which means the
+  // key is ABSENT rather than present-and-undefined.
+  shell(true)
+  answer = (call) => {
+    if (call.cmd === 'plugin:dialog|open') return 'C:\\hulls\\kayak.stl'
+    if (call.cmd === 'stl_meta') {
+      return { name: 'kayak.stl', size_bytes: 2459264, path: call.args.path }
+    }
+    return null
+  }
+  await pickStl('C:\\models')
+  const withPath = calls.find((c) => c.cmd === 'plugin:dialog|open')?.args.options as
+    | { defaultPath?: string }
+    | undefined
+  check(
+    'the models path rides as defaultPath on the call that supplied it',
+    withPath?.defaultPath === 'C:\\models',
+    `defaultPath=${String(withPath?.defaultPath)}`,
+  )
+  shell(true)
+  await pickStl()
+  const without = calls.find((c) => c.cmd === 'plugin:dialog|open')?.args.options as
+    | { defaultPath?: string }
+    | undefined
+  check(
+    'the no-argument call carries no defaultPath key at all',
+    without !== undefined && !('defaultPath' in without),
+    `keys: ${without ? Object.keys(without).join(', ') : 'none'}`,
+  )
+  shell(true)
+  answer = (call) => {
+    if (call.cmd === 'plugin:dialog|open') return 'C:\\hulls\\kayak.stl'
+    if (call.cmd === 'stl_meta') {
+      return { name: 'kayak.stl', size_bytes: 2459264, path: call.args.path }
+    }
+    return null
+  }
+  const emptyPath = await pickStl('')
+  check(
+    'an empty models path is not handed to the dialog as a path',
+    emptyPath !== null &&
+      !(
+        'defaultPath' in
+        ((calls.find((c) => c.cmd === 'plugin:dialog|open')?.args.options ?? {}) as object)
+      ),
+    `pick=${String(emptyPath)}, options=${JSON.stringify(
+      calls.find((c) => c.cmd === 'plugin:dialog|open')?.args.options,
+    )}`,
+  )
+}
+
+// --- 2b. the models folder ---------------------------------------------------
+
+console.log('\n=== pickModelsFolder: the DIRECTORY dialog behind Settings ===')
+
+{
+  shell(false)
+  const picked = await settles(pickModelsFolder())
+  check(
+    'in a tab pickModelsFolder resolves null without touching the plugin',
+    picked === null,
+    `-> ${JSON.stringify(picked)}`,
+  )
+}
+
+{
+  shell(true)
+  answer = (call) => (call.cmd === 'plugin:dialog|open' ? 'C:\\Users\\kayaker\\models' : null)
+  const folder = await pickModelsFolder()
+  check(
+    'a pick answers the folder path string',
+    folder === 'C:\\Users\\kayaker\\models',
+    `-> ${JSON.stringify(folder)}`,
+  )
+  const options = calls.find((c) => c.cmd === 'plugin:dialog|open')?.args.options as
+    | { directory?: boolean; title?: string; multiple?: boolean }
+    | undefined
+  check(
+    'the dialog is a directory dialog, never multi-file',
+    options?.directory === true && options?.multiple === undefined,
+    `directory=${String(options?.directory)}, multiple=${String(options?.multiple)}`,
+  )
+  check(
+    'the dialog names what it is choosing',
+    typeof options?.title === 'string' && options.title.length > 0,
+    `title=${String(options?.title)}`,
+  )
+}
+
+{
+  shell(true)
+  answer = () => null // a cancelled dialog
+  const cancelled = await pickModelsFolder()
+  check(
+    'a cancelled folder dialog resolves null',
+    cancelled === null,
+    `-> ${JSON.stringify(cancelled)}`,
+  )
+}
+
+{
+  shell(true)
+  // The empty string is not a folder: a dialog that answers it must not become
+  // a setting whose defaultPath resolves nothing.
+  answer = () => ''
+  const empty = await pickModelsFolder()
+  check('an empty answer is dismissed, not stored', empty === null, `-> ${JSON.stringify(empty)}`)
 }
 
 {

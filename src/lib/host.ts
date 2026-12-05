@@ -11,7 +11,9 @@
  *    (`src-tauri/src/main.rs`); in a browser tab it stays the hidden
  *    `<input type="file">` the app has always had. Only `pickStl` lives here —
  *    the parse pipeline (hashing, orientation, stats) is the component's and is
- *    shared by both paths.
+ *    shared by both paths. `pickModelsFolder` sits beside it: the native
+ *    DIRECTORY dialog the Settings page's "Browse" opens, answering a path
+ *    string (no reading, no parsing, nothing else).
  * 2. **Settings storage.** On the desktop that is one JSON blob in
  *    `%APPDATA%\com.kayak.analyzer\settings.json`, written through the shell's
  *    `write_settings`; in a browser tab it is `localStorage` exactly as before.
@@ -48,14 +50,21 @@ export interface StlPick {
  * Native "open an STL" dialog. Null when the user cancels, which is not an
  * error: the caller simply does nothing, as a cancelled `<input type="file">`
  * never did.
+ *
+ * `modelsPath` is the Settings page's models folder, handed to the dialog as
+ * its `defaultPath` so the picker opens where the user keeps hulls. It is
+ * passed only when non-empty: an empty string is not a path, and a dialog
+ * given one resolves nothing sensible, so the no-argument call's options stay
+ * byte-identical to what they have always been.
  */
-export async function pickStl(): Promise<StlPick | null> {
+export async function pickStl(modelsPath = ''): Promise<StlPick | null> {
   if (!isDesktop()) return null
   const path = await openDialog({
     multiple: false,
     directory: false,
     filters: [{ name: 'STL', extensions: ['stl'] }],
     title: 'Open a kayak STL',
+    ...(modelsPath === '' ? {} : { defaultPath: modelsPath }),
   })
   // `multiple: false` above, so a real pick is one path string. The array and
   // null spellings are dismissed rather than cast away, so a plugin change
@@ -65,6 +74,27 @@ export async function pickStl(): Promise<StlPick | null> {
     path,
   })
   return { name: meta.name, sizeBytes: meta.size_bytes, path: meta.path }
+}
+
+/**
+ * Native "choose a folder" dialog, answering the folder's path — the Settings
+ * page's Models folder, which is nothing but the STL dialog's start folder.
+ *
+ * Null when the user cancels, on the same rule as `pickStl`: a dismissed dialog
+ * is not an error and not a new setting. There is deliberately no reading and
+ * no listing here; the app stores the path and hands it to `pickStl`.
+ */
+export async function pickModelsFolder(): Promise<string | null> {
+  if (!isDesktop()) return null
+  const path = await openDialog({
+    directory: true,
+    title: 'Choose the folder your models live in',
+  })
+  // `directory: true` answers one path string, or null for a cancel. The array
+  // and the empty-string spellings are dismissed rather than cast away, for the
+  // same reason `pickStl` dismisses them.
+  if (typeof path !== 'string' || path === '') return null
+  return path
 }
 
 /**

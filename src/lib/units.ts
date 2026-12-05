@@ -81,6 +81,23 @@ export function areaMm2To(v: number, units: UnitSystem): number {
 }
 
 /**
+ * One display step of a MASS field, in kilograms.
+ *
+ * A field spells its number at one decimal — the `digits = 1` default every
+ * readout below uses — so a value that has been through a field quantum is
+ * within half a step of what the user meant, and two such values within a
+ * whole step. The wider of the two systems' steps is the bound that covers
+ * both: 0.1 kg in metric against 0.1 lb = 0.045359237 kg in imperial.
+ */
+export const MASS_DISPLAY_STEP_KG = 0.1
+
+/**
+ * One display step of a LENGTH field, in millimetres: 0.1 mm in metric against
+ * 0.1 in = 2.54 mm in imperial, so the inch is the binding one.
+ */
+export const LENGTH_DISPLAY_STEP_MM = 0.1 * MM_PER_INCH
+
+/**
  * A number TYPED in the unit's own length, back into millimetres - the parse
  * edge Task 5 puts under every condition field. The inverse of `lengthMmTo`
  * over a factor that is exact by definition, which is why the round trip can

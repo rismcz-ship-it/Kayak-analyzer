@@ -20,7 +20,7 @@ import {
   rangeClauses,
   weightUsable,
 } from '../lib/inputs'
-import { DEFAULT_SETTINGS, type DefaultConditions, type UnitSystem } from '../lib/settings'
+import type { DefaultConditions, UnitSystem } from '../lib/settings'
 import { SlotSolver } from '../lib/slot-solver'
 import CompareDifference from './CompareDifference'
 import CompareGzChart from './CompareGzChart'
@@ -87,6 +87,18 @@ interface CompareViewProps {
    * them. One rule for both, stated here rather than at each call site.
    */
   water: WaterKind
+  /**
+   * The Settings page's default conditions, for slots that are EMPTY: an empty
+   * slot is seeded from the same bag the home form is, so a change made in
+   * Settings applies to the next slot created rather than to a fresh page's
+   * first boot. A slot SHOWING a record keeps that record's own numbers.
+   */
+  defaults: DefaultConditions
+  /**
+   * The Settings page's models folder, handed to each panel's native STL
+   * dialog as its start folder. Empty means the system default.
+   */
+  modelsPath?: string
 }
 
 /** What one slot holds: which record it shows, its mesh, and its own solve. */
@@ -134,10 +146,10 @@ const UNDO_WINDOW_MS = 8000
  * A slot with nothing in it, seeded from ONE constructor so a settings
  * change and a fresh slot can never disagree.
  *
- * The water comes from the caller (the global setting), and the three
- * numbers from Task 2's default bag — a cold boot reads `DEFAULT_SETTINGS`
- * rather than literals of its own, so there is one list of defaults in the
- * app. Heel is not in that bag: a new slot is upright.
+ * The water comes from the caller (the global setting), and the three numbers
+ * from the Settings page's default conditions bag, threaded down from App -
+ * one list of defaults in the app, read where it is set rather than out of a
+ * module constant. Heel is not in that bag: a new slot is upright.
  */
 function emptySlot(water: WaterKind, defaults: DefaultConditions): SlotState {
   return {
@@ -258,6 +270,7 @@ function useSlotSolve(
   // and a progress tick must never restart the debounce.
   const { mesh } = slot
   const { weightKg, lcgPctLwl, kgMm, heelDeg, water } = slot.inputs
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `units` only re-spells the messages this body writes, never a condition it solves at - spending a worker run on a re-spelling is finding F4
   useEffect(() => {
     if (!mesh) return
     const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg, water }
@@ -325,13 +338,17 @@ function useSlotSolve(
       clearTimeout(timer)
       solver.cancel()
     }
-    // The usable inputs — water included, so an edit to it re-solves at the
-    // slot's own water — the mesh identity, and the stable setter and solver
-    // are the whole trigger. `units` is in the list because the messages the
-    // slot shows quote a band in the session's own unit: switching units
-    // re-spells the message, and nothing else moves (a re-spelling is not a
-    // condition change, so no out-of-date flag rides along).
-  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver, units])
+    // The usable inputs - water included, so an edit to it re-solves at the
+    // slot's own water - the mesh identity, and the stable setter and solver
+    // are the whole trigger. `units` is deliberately NOT here: the messages
+    // this effect produces quote a band in the session's own unit, and a units
+    // change re-spells the field strings themselves, so the out-of-band text
+    // is re-derived on the next render without re-running the solve. Spending
+    // a worker run on a re-spelling is the bug finding F4 described: the
+    // panel's own strings move on the spot, while a band message written
+    // before the switch keeps its old spelling until the next solve - the one
+    // deliberately stale line in the tab, and far cheaper than the re-solve.
+  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
 export default function CompareView({
@@ -340,6 +357,8 @@ export default function CompareView({
   onDeleteRecord,
   meshCache,
   water,
+  defaults,
+  modelsPath = '',
 }: CompareViewProps) {
   /**
    * BOTH slots in ONE piece of state, so the stage's "Swap A / B" is a swap
@@ -348,8 +367,8 @@ export default function CompareView({
    * in both slots.
    */
   const [slots, setSlots] = useState<[SlotState, SlotState]>(() => [
-    emptySlot(water, DEFAULT_SETTINGS.defaults),
-    emptySlot(water, DEFAULT_SETTINGS.defaults),
+    emptySlot(water, defaults),
+    emptySlot(water, defaults),
   ])
   const [slotA, slotB] = slots
   // One solver per slot, created once: `SlotSolver` spawns no worker until it
@@ -495,9 +514,9 @@ export default function CompareView({
     (index: 0 | 1) => {
       // Re-seeded through the same constructor, at the current global water:
       // a cleared slot is an empty slot, and empty slots follow the setting.
-      setSlot(index, emptySlot(water, DEFAULT_SETTINGS.defaults))
+      setSlot(index, emptySlot(water, defaults))
     },
-    [setSlot, water],
+    [setSlot, water, defaults],
   )
 
   /** Exchange the two slots, hulls and all. */
@@ -531,8 +550,8 @@ export default function CompareView({
   const handleDeleteRecord = (id: string) => {
     const record = roster.find((entry) => entry.id === id) ?? null
     onDeleteRecord(id)
-    if (slotA.recordId === id) setSlotA(emptySlot(water, DEFAULT_SETTINGS.defaults))
-    if (slotB.recordId === id) setSlotB(emptySlot(water, DEFAULT_SETTINGS.defaults))
+    if (slotA.recordId === id) setSlotA(emptySlot(water, defaults))
+    if (slotB.recordId === id) setSlotB(emptySlot(water, defaults))
     if (!record) return
     setDeleted(record)
     if (undoTimer.current) clearTimeout(undoTimer.current)
@@ -646,6 +665,7 @@ export default function CompareView({
               onMesh={(mesh) => attachMesh(0, mesh)}
               onClearMesh={() => clearMesh(0)}
               onClearSlot={() => clearSlot(0)}
+              modelsPath={modelsPath}
             />
             <SlotPanel
               key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}#${units}`}
@@ -656,6 +676,7 @@ export default function CompareView({
               onMesh={(mesh) => attachMesh(1, mesh)}
               onClearMesh={() => clearMesh(1)}
               onClearSlot={() => clearSlot(1)}
+              modelsPath={modelsPath}
             />
           </div>
 

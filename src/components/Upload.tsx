@@ -120,6 +120,12 @@ interface UploadProps {
   variant?: 'stage' | 'compact' | 'hidden'
   /** Overrides the stage / compact prompt wording. */
   prompt?: string
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default, which is what the
+   * no-argument `pickStl` gives.
+   */
+  modelsPath?: string
   ref?: Ref<UploadHandle>
   /**
    * What the component is doing, for a parent that cannot show the component
@@ -174,6 +180,7 @@ export default function Upload({
   compact = false,
   variant,
   prompt,
+  modelsPath = '',
   ref,
   onStatus,
 }: UploadProps) {
@@ -332,7 +339,7 @@ export default function Upload({
     }
     let name = 'the picked file'
     try {
-      const pick = await pickStl()
+      const pick = await pickStl(modelsPath)
       if (pick === null) return
       name = pick.name
       // The cap is tested BEFORE the bytes are read, so a 200 MB file in the
@@ -352,7 +359,7 @@ export default function Upload({
       setError(message === SECURE_CONTEXT_ERROR ? message : `Could not parse ${name}: ${message}`)
       setBusy(false)
     }
-  }, [handleStl])
+  }, [handleStl, modelsPath])
 
   // The handle only opens the picker; the parse pipeline is shared by both
   // entry points, so neither can behave differently from the other.

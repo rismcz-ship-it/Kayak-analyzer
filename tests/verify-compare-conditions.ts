@@ -36,6 +36,12 @@ import {
   sameSlotInputs,
   slotConditions,
 } from '../src/lib/compare.js'
+import {
+  LENGTH_DISPLAY_STEP_MM,
+  lengthMmFrom,
+  MASS_DISPLAY_STEP_KG,
+  massKgFrom,
+} from '../src/lib/units.js'
 
 let failures = 0
 function check(ok: boolean, label: string, detail = ''): void {
@@ -171,6 +177,70 @@ check(
   columnIsStale({ ...base }, true, { ...base, lcgPctLwl: 50 }),
   'a re-solve at new conditions is stale',
 )
+
+// 8. The display-step tolerance on the two fields that go through a field.
+//    A typed field is the DISPLAY SPELLING of its number, so a round trip
+//    through one drifts by at most one step: 75 kg typed as `165.3` lb lifts
+//    back to 74.979 kg, and 280 mm typed as `11.0` in lifts back to 279.4 mm.
+//    Both pairs read identically on screen, so neither may break the Live
+//    claim or raise a stale marker - while a difference the display CAN tell
+//    apart (0.2 kg, 3 mm) still must. The steps are units facts, derived in
+//    `units.ts` and imported rather than typed here: the bound and the code
+//    under test read the same number.
+const liftedKg = massKgFrom(165.3, 'imperial')
+const liftedMm = lengthMmFrom(11, 'imperial')
+check(
+  Math.abs(75 - liftedKg) <= MASS_DISPLAY_STEP_KG,
+  '75 kg and what an imperial "165.3" lifts to are within one mass step',
+  `${liftedKg} kg, |diff| ${Math.abs(75 - liftedKg)}`,
+)
+check(
+  Math.abs(280 - liftedMm) <= LENGTH_DISPLAY_STEP_MM,
+  '280 mm and what an imperial "11.0" lifts to are within one length step',
+  `${liftedMm} mm, |diff| ${Math.abs(280 - liftedMm)}`,
+)
+check(
+  sameSlotInputs(base, { ...base, weightKg: liftedKg }),
+  'the round-tripped weight is the SAME conditions (the Live claim survives a units switch)',
+  `${base.weightKg} vs ${liftedKg}`,
+)
+check(
+  sameSlotInputs(base, { ...base, kgMm: liftedMm }),
+  'the round-tripped KG is the SAME conditions too',
+  `${base.kgMm} vs ${liftedMm}`,
+)
+check(
+  liveAnswerIsCurrent({ ...base, weightKg: liftedKg }, base),
+  'so the Live badge does not drop on the round-tripped weight',
+)
+check(liveAnswerIsCurrent({ ...base, kgMm: liftedMm }, base), 'nor on the round-tripped KG')
+check(
+  !columnIsStale({ ...base, weightKg: liftedKg }, false, base),
+  'and the "(re-solving)" marker does not rise either',
+)
+check(!columnIsStale({ ...base, kgMm: liftedMm }, false, base), 'for either field')
+// The other side of the bound: a difference the display CAN tell apart is
+// still a different solve, for both tolerant fields.
+check(
+  !sameSlotInputs(base, { ...base, weightKg: 74.8 }),
+  '75 against 74.8 kg is still a different solve (0.2 kg is outside one step)',
+)
+check(
+  !sameSlotInputs(base, { ...base, kgMm: 277 }),
+  '280 against 277 mm is still a different solve (3 mm is outside one inch step)',
+)
+check(
+  columnIsStale({ ...base }, false, { ...base, weightKg: 74.8 }),
+  'and the stale marker rises for it',
+)
+// The three exact fields keep their old strictness: the tolerance is only
+// where a display spelling exists.
+check(
+  !sameSlotInputs(base, { ...base, lcgPctLwl: 52.0001 }),
+  'LCG is still bit-exact - a percentage is typed as typed, not converted',
+)
+check(!sameSlotInputs(base, { ...base, heelDeg: 0.1 }), 'the heel is still bit-exact too')
+check(!sameSlotInputs(base, { ...base, water: 'salt' }), 'and so is the water')
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`)

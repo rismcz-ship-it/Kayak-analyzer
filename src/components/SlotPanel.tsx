@@ -9,7 +9,6 @@ import {
   slotConditions,
 } from '../lib/compare'
 import { fmt } from '../lib/format'
-import { DEFAULT_KG_MM } from '../lib/hydrostatics'
 import { HEEL_MAX, HEEL_MIN, type NumericInputs, parseInputs, scaleNotice } from '../lib/inputs'
 import type { UnitSystem } from '../lib/settings'
 import { lengthMmTo, massKgTo } from '../lib/units'
@@ -62,23 +61,33 @@ interface SlotPanelProps {
   onClearMesh: () => void
   /** Empty the slot completely: its record, its STL and its answer all go. */
   onClearSlot: () => void
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default.
+   */
+  modelsPath?: string
 }
 
 /**
  * The three field strings a slot opens with, in the session's own unit.
  *
- * The RECORD is kg/mm by definition and is never rewritten: what changes here
- * is only how its numbers are spelled. CompareView keys this panel on the
- * session's units too, so switching units remounts it and these are read again
- * — no effect rewrites a string under someone's cursor.
+ * The SLOT is the source, not the record: its conditions are the ones being
+ * solved, they are already kg/mm in CompareView, and they are what a record
+ * only ever DESCRIBES (provenance). A record that cannot be opened - the
+ * Compare tab's "add a model" path, a slot with no hull from the store - still
+ * has a slot, so these never need a fallback number.
+ *
+ * CompareView keys this panel on the session's units too, so switching units
+ * remounts it and these are read again - no effect rewrites a string under
+ * someone's cursor.
  *
  * LCG is a percentage in both systems and keeps its own plain spelling.
  */
-function fieldStrings(record: RunRecord | null, units: UnitSystem): NumericInputs {
+function fieldStrings(inputs: SlotInputs, units: UnitSystem): NumericInputs {
   return {
-    weightInput: fmt(massKgTo(record?.inputs.weightKg ?? 75, units), 1),
-    lcgInput: String(record?.inputs.lcgPctLwl ?? 52),
-    kgInput: fmt(lengthMmTo(record?.inputs.kgMm ?? DEFAULT_KG_MM, units), 1),
+    weightInput: fmt(massKgTo(inputs.weightKg, units), 1),
+    lcgInput: String(inputs.lcgPctLwl),
+    kgInput: fmt(lengthMmTo(inputs.kgMm, units), 1),
   }
 }
 
@@ -163,6 +172,7 @@ export default function SlotPanel({
   onMesh,
   onClearMesh,
   onClearSlot,
+  modelsPath = '',
 }: SlotPanelProps) {
   const colorIndex = label === 'A' ? 0 : 1
   const { units } = useUnits()
@@ -170,7 +180,7 @@ export default function SlotPanel({
   // weight spelled "165" beside a "kg" is a mislabelled number.
   const massUnit = units === 'imperial' ? 'lb' : 'kg'
   const lengthUnit = units === 'imperial' ? 'in' : 'mm'
-  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(record, units))
+  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(slot.inputs, units))
   const [heelDeg, setHeelDeg] = useState(() => record?.inputs.heelDeg ?? 0)
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
   // toggle off the slot solves at 0 whatever the slider last read. A restored
@@ -555,7 +565,13 @@ export default function SlotPanel({
               REPORTS them here instead - otherwise a file that failed to parse
               would disappear without a word. */}
           <div className="hidden">
-            <Upload ref={uploadRef} onLoaded={handleRepick} compact onStatus={reportPickStatus} />
+            <Upload
+              ref={uploadRef}
+              onLoaded={handleRepick}
+              modelsPath={modelsPath}
+              compact
+              onStatus={reportPickStatus}
+            />
           </div>
           {pickStatus?.busy && <Note>Parsing the picked file…</Note>}
           {pickStatus?.error && (
@@ -569,11 +585,17 @@ export default function SlotPanel({
           <p className="mb-2 text-[11px] text-ink-3">
             This record's STL is not in memory — load it to see the hull on the stage.
           </p>
-          <Upload ref={uploadRef} onLoaded={handleRepick} compact />
+          <Upload ref={uploadRef} onLoaded={handleRepick} modelsPath={modelsPath} compact />
         </div>
       ) : (
         <div className="mt-2">
-          <Upload ref={uploadRef} onLoaded={handleRepick} compact prompt="Drop a hull here" />
+          <Upload
+            ref={uploadRef}
+            onLoaded={handleRepick}
+            modelsPath={modelsPath}
+            compact
+            prompt="Drop a hull here"
+          />
         </div>
       )}
       {/* The re-pick gate's answer, whichever state the pick happened in: a

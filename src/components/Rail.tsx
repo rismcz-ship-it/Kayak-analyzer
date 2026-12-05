@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export type TabKey = 'analyze' | 'compare'
+export type TabKey = 'analyze' | 'compare' | 'settings'
 
 interface RailProps {
   tab: TabKey
@@ -42,9 +42,10 @@ function NavButton({
 }
 
 /**
- * The left rail: the app's only navigation. Analyze and Compare are the two
- * surfaces that exist today; Settings is the reserved slot at the foot, kept
- * visibly separate so a third destination can join it without a redesign.
+ * The left rail: the app's only navigation. Three destinations — Analyze and
+ * Compare do the work, Settings holds the preferences the other two read. The
+ * slot at the foot is no longer reserved: it is where a future fourth
+ * destination would join, without a redesign.
  */
 export default function Rail({ tab, onTab }: RailProps) {
   return (
@@ -104,7 +105,12 @@ export default function Rail({ tab, onTab }: RailProps) {
       </NavButton>
 
       <div className="mt-auto flex w-10 justify-center border-t border-line pt-2">
-        <NavButton label="Settings" disabled title="Settings — not available yet">
+        <NavButton
+          label="Settings"
+          active={tab === 'settings'}
+          onClick={() => onTab('settings')}
+          title="Settings — water, units, default conditions, models folder"
+        >
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
             <path
               d="M4 7h16M4 12h16M4 17h16"

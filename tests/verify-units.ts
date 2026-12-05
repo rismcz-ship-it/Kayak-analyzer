@@ -59,10 +59,12 @@ const {
   areaMm2To,
   areaSpec,
   KG_PER_POUND,
+  LENGTH_DISPLAY_STEP_MM,
   lengthMm,
   lengthMmFrom,
   lengthMmTo,
   LITERS_PER_US_GALLON,
+  MASS_DISPLAY_STEP_KG,
   massKg,
   massKgFrom,
   massKgTo,
@@ -211,7 +213,9 @@ console.log('\n=== 3. the mm4 / TPC carve-out is a rule, not a habit ===')
 // not US-customary figures, and nothing else in the repo would notice.
 const surface = [
   'KG_PER_POUND',
+  'LENGTH_DISPLAY_STEP_MM',
   'LITERS_PER_US_GALLON',
+  'MASS_DISPLAY_STEP_KG',
   'MM_PER_INCH',
   'MM_PER_METRE',
   'areaMm2',
@@ -229,7 +233,7 @@ const surface = [
 const exported = Object.keys(units).sort()
 check(
   exported.join(',') === surface.join(','),
-  'the module exports exactly the names the plan pins - the three factors, the SI prefix, the six plain numbers and the five readout strings',
+  'the module exports exactly the names the plan pins - the three factors, the SI prefix, the two display steps, the six plain numbers and the five readout strings',
   exported.join(','),
 )
 const asRecord = units as unknown as Record<string, unknown>
@@ -266,6 +270,40 @@ check(
   fmt(mm4, 0) === '12,345,678',
   'and fmt is the whole of that carve-out: the readout labels itself',
   fmt(mm4, 0),
+)
+// The two DISPLAY STEPS share this surface pin because they are units facts a
+// consumer derives a tolerance from (compare.ts's `sameSlotInputs`), and a
+// tolerance is exactly the kind of number that cannot be checked where it is
+// used. Both are the WIDER of the two systems' steps, so one bound covers a
+// field typed either way: metric's 0.1 kg and 0.1 mm against imperial's
+// 0.1 lb = 0.045359237 kg and 0.1 in = 2.54 mm.
+check(
+  MASS_DISPLAY_STEP_KG === 0.1,
+  'one mass step is 0.1 kg - metric binds it',
+  String(MASS_DISPLAY_STEP_KG),
+)
+check(
+  LENGTH_DISPLAY_STEP_MM === 0.1 * MM_PER_INCH,
+  'one length step is 0.1 in in mm - the inch binds it',
+  String(LENGTH_DISPLAY_STEP_MM),
+)
+check(
+  MASS_DISPLAY_STEP_KG > 0.1 * KG_PER_POUND,
+  'the mass step is the wider of the two systems (0.1 kg beats 0.1 lb = 0.0454 kg)',
+  `0.1 lb = ${0.1 * KG_PER_POUND} kg`,
+)
+check(
+  LENGTH_DISPLAY_STEP_MM > 0.1,
+  'and so is the length step (2.54 mm beats 0.1 mm)',
+  String(LENGTH_DISPLAY_STEP_MM),
+)
+// Both steps are DECIMAL display quanta derived from exact definitions, so
+// neither may carry a binary artefact: the inch step is the product of 0.1 and
+// a definition that is exact by treaty, and it is the number a suite reads.
+check(
+  LENGTH_DISPLAY_STEP_MM === 2.54,
+  'and the inch step is 2.54 mm, exactly - not 2.5400000000000005',
+  String(LENGTH_DISPLAY_STEP_MM),
 )
 
 // --- 4. the parse edge inverts itself, with a stated bound -----------------

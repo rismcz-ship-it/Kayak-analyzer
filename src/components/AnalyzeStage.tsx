@@ -10,6 +10,12 @@ interface AnalyzeStageProps {
   /** Applied heel for the viewer: the slider value only when the toggle is on. */
   heelDeg: number
   onLoaded: (mesh: LoadedMesh) => void
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default, which is what the no-argument
+   * `pickStl` gives.
+   */
+  modelsPath?: string
 }
 
 /**
@@ -20,7 +26,13 @@ interface AnalyzeStageProps {
  * — name, extents, watertight verdict — and the one action that changes it.
  * Everything numeric that the solver produces lives in the right panel.
  */
-export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: AnalyzeStageProps) {
+export default function AnalyzeStage({
+  mesh,
+  result,
+  heelDeg,
+  onLoaded,
+  modelsPath,
+}: AnalyzeStageProps) {
   const uploadRef = useRef<UploadHandle | null>(null)
   const [replace, setReplace] = useState<{ busy: boolean; error: string | null }>({
     busy: false,
@@ -45,7 +57,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
           />
         ) : (
           <div className="stage-grid flex h-full items-center justify-center bg-page">
-            <Upload onLoaded={onLoaded} />
+            <Upload onLoaded={onLoaded} modelsPath={modelsPath} />
           </div>
         )}
       </div>
@@ -97,7 +109,13 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
             >
               Replace STL
             </button>
-            <Upload ref={uploadRef} onLoaded={onLoaded} variant="hidden" onStatus={setReplace} />
+            <Upload
+              ref={uploadRef}
+              onLoaded={onLoaded}
+              modelsPath={modelsPath}
+              variant="hidden"
+              onStatus={setReplace}
+            />
           </>
         ) : (
           <span>No model loaded</span>

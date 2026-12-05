@@ -4,6 +4,7 @@ import CompareView from './components/CompareView'
 import ConditionsPanel from './components/ConditionsPanel'
 import Rail, { type TabKey } from './components/Rail'
 import ResultsPanel from './components/ResultsPanel'
+import SettingsPanel from './components/SettingsPanel'
 import { UnitsProvider } from './components/UnitsProvider'
 import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
 import {
@@ -26,6 +27,7 @@ import {
   type InputFields,
   parseInputs,
   readStoredInputs,
+  respellInputFields,
 } from './lib/inputs'
 import {
   type AppSettings,
@@ -81,10 +83,17 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // store's identity is not guaranteed for the shell's lifetime, so a re-read
   // would reset a user's edited settings back to disk. It sits ABOVE the
   // inputs read so the two initialisers see one bag and the boot does not
-  // flash defaults and then swap them. The setter arrives with the Settings
-  // page (the third tab); until then the state only feeds the write-through
-  // effect below, which fires whenever that page changes something.
-  const [settings] = useState<AppSettings>(() => readAppSettings(store.read))
+  // flash defaults and then swap them. The Settings page (the third tab)
+  // changes it through `patchSettings` below, and the write-through effect
+  // after it writes every change straight through to storage.
+  const [settings, setSettings] = useState<AppSettings>(() => readAppSettings(store.read))
+  // A NEW object per patch, never a mutation of the current one: the
+  // write-through effect below compares IDENTITIES, so a patched-in-place bag
+  // would leave the user's saved settings on disk one change behind forever.
+  const patchSettings = useCallback(
+    (patch: Partial<AppSettings>) => setSettings((prev) => ({ ...prev, ...patch })),
+    [],
+  )
 
   // Raw strings: what the user typed is state, the numbers are derived from
   // it. That is what stops an empty field becoming 0. The reader is injected,
@@ -144,6 +153,27 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     if (initialSettings.current === settings) return
     void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
   }, [store, settings])
+
+  // The unit the three field strings were last spelled in, and the re-spell a
+  // units change owes them. Without it the boxes would keep the OLD spelling:
+  // a metric session's `75` would read as a seventy-five-POUND weight the
+  // moment the session switched, and nothing on screen would say so.
+  // `respellInputFields` is the one place a typed value changes unit, and it
+  // moves a complete, valid field by at most its display digit (75 kg becomes
+  // 165.3 lb, which parses back to 74.979 kg) — the documented lossy round
+  // trip, not a regression. A partial or unparseable field passes through
+  // byte-identical, so nobody's typing is rewritten mid-keystroke.
+  //
+  // An IDENTITY check on the units, not a counter: React StrictMode
+  // double-invokes mount effects in the dev build, and a counter would re-spell
+  // twice — the same lesson that shaped the write-through skip above.
+  const lastUnits = useRef(settings.units)
+  useEffect(() => {
+    const from = lastUnits.current
+    if (from === settings.units) return
+    lastUnits.current = settings.units
+    setInputs((prev) => ({ ...prev, ...respellInputFields(prev, from, settings.units) }))
+  }, [settings.units])
 
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)
@@ -529,14 +559,14 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             </p>
           ))}
         {/*
-          Both tabs stay MOUNTED for the whole session - switching only hides
-          one. A tab's state dies with its component (the Compare slots, their
-          loaded hulls and live solves, above all), so the old conditional
+          All three tabs stay MOUNTED for the whole session - switching only
+          hides one. A tab's state dies with its component (the Compare slots,
+          their loaded hulls and live solves, above all), so the old conditional
           render wiped everything on every switch. A hidden tab costs one
           idle render loop; its ResizeObserver re-fits it when shown again.
 
-          INSIDE the provider: every readout in either pane is one spelling of
-          the millimetres and kilograms the solver produced, so both panes read
+          INSIDE the provider: every readout in every pane is one spelling of
+          the millimetres and kilograms the solver produced, so all of them read
           the same unit system instead of each choosing its own.
         */}
         <UnitsProvider units={settings.units}>
@@ -548,6 +578,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               result={trimResult}
               heelDeg={inputs.showHeelInput ? inputs.heelDeg : 0}
               onLoaded={handleLoaded}
+              modelsPath={settings.modelsPath}
             />
             <ConditionsPanel
               inputs={inputs}
@@ -578,7 +609,19 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               onDeleteRecord={removeRecord}
               meshCache={meshCacheRef.current}
               water={settings.water}
+              defaults={settings.defaults}
+              modelsPath={settings.modelsPath}
             />
+          </div>
+          {/*
+            The third destination follows the other two exactly: it stays
+            MOUNTED for the whole session and switching only hides it. A
+            conditionally rendered pane would reset its dropdowns, its three
+            default-condition fields and its re-spelled unit every time it was
+            opened, which would read as the settings having reverted.
+          */}
+          <div className={tab === 'settings' ? 'flex min-h-0 flex-1' : 'hidden'}>
+            <SettingsPanel settings={settings} onChange={patchSettings} />
           </div>
         </UnitsProvider>
       </main>

@@ -38,7 +38,7 @@ import type { GZPoint, TrimSolveResult, WaterKind } from './hydrostatics'
 import { heelUsable, kgUsable, lcgUsable, type StorageReader, weightUsable } from './inputs'
 import { SHA256_HEX_PATTERN } from './model-hash'
 import type { UnitSystem } from './settings'
-import { lengthMm, massKg } from './units'
+import { LENGTH_DISPLAY_STEP_MM, lengthMm, MASS_DISPLAY_STEP_KG, massKg } from './units'
 
 /** One slot's conditions. Heel 0 is upright; + heels the −Y side down. */
 export interface SlotInputs {
@@ -107,12 +107,28 @@ export function slotConditions(
  * floats the same mass shallower), so an answer solved in fresh is NOT an
  * answer to the same conditions in salt, and the Live claim and the stale
  * marker must both move when only it changes.
+ *
+ * The WEIGHT and KG fields are compared to one DISPLAY STEP (`units.ts`), not
+ * bit-for-bit. A typed field is the DISPLAY SPELLING of its number: it carries
+ * one decimal, so a round trip through a field - 75 kg typed as `165.3` lb and
+ * lifted back, 280 mm typed as `11.0` in and lifted back - drifts by at most
+ * one step, and a difference inside a step cannot be told apart by the display
+ * that produced it. Holding those to `===` made the round trip look like a
+ * condition change: the Live badge and the "(re-solving)" marker would fire on
+ * a units switch over numbers that read identically on screen, and a task that
+ * only re-spells a field would spend a worker run and raise a stale marker.
+ *
+ * It is a DISPLAY tolerance, not a solver one: the solver keeps its own
+ * resolution, and the roster's identity - `conditionsDiffer`,
+ * `recordFingerprint` - stays EXACT and is deliberately untouched. The 0.1 kg
+ * bound sits below the Difference block's 0.5 kg SIGNIFICANT threshold, so the
+ * two gates cannot disagree about whether a mass difference matters.
  */
 export function sameSlotInputs(a: SlotInputs, b: SlotInputs): boolean {
   return (
-    a.weightKg === b.weightKg &&
+    Math.abs(a.weightKg - b.weightKg) <= MASS_DISPLAY_STEP_KG &&
     a.lcgPctLwl === b.lcgPctLwl &&
-    a.kgMm === b.kgMm &&
+    Math.abs(a.kgMm - b.kgMm) <= LENGTH_DISPLAY_STEP_MM &&
     a.heelDeg === b.heelDeg &&
     a.water === b.water
   )
