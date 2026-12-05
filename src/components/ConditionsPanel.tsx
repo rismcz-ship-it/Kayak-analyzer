@@ -1,10 +1,53 @@
 import type { ReactNode } from 'react'
+import type { CalculateLook } from '../lib/analysis-currency'
 import { fmt } from '../lib/format'
 import type { ScaleAdvice } from '../lib/geometry'
 import { HEEL_MAX, HEEL_MIN, type InputFields, type ParsedInputs, scaleNotice } from '../lib/inputs'
 import { MAX_TRIM_DEG, TRIM_STEP_DEG } from '../lib/solve-params'
 import Switch from './Switch'
 import { useUnits } from './UnitsProvider'
+
+/**
+ * The bright accent look the Calculate button has always worn, with today's
+ * `disabled:` variants left in place so a genuinely-unavailable button still
+ * paints itself quiet.
+ */
+const BRIGHT_LOOK =
+  'ml-auto h-8 rounded-md bg-accent-500 px-4 text-[13px] font-semibold text-accent-ink transition-colors hover:bg-accent-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:border disabled:border-line-2 disabled:bg-panel-2 disabled:text-ink-3'
+
+/**
+ * The quiet look: the palette today's `disabled:` variants spell, promoted to
+ * BASE classes. The variants stay too — while a solve is in flight the button is
+ * disabled and must keep today's look exactly — but an enabled button now wears
+ * them on its own. The hover, active and transition declarations are kept as
+ * they are: they describe a CLICKABLE control, and both the quiet and the bright
+ * look are clickable, so only the resting colour distinguishes them.
+ */
+const QUIET_LOOK =
+  'ml-auto h-8 rounded-md border border-line-2 bg-panel-2 px-4 text-[13px] font-semibold text-ink-3 transition-colors hover:bg-accent-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:border disabled:border-line-2 disabled:bg-panel-2 disabled:text-ink-3'
+
+/**
+ * The three looks, all of them styles that already exist — no new colour, no
+ * new size, no text or label change.
+ *
+ * 'off' and 'stale' share one string on purpose. With no stamp on screen there
+ * is no signal to give, so the button keeps the bright primary look; an
+ * out-of-date stamp paints the SAME bright look, because the button is both the
+ * signal and the fix. 'current' is the quiet third state: re-solving the same
+ * thing is idempotent, so the button stays enabled and clickable rather than
+ * wearing the disabled look while it still works.
+ *
+ * `disabled` is a separate axis and stays exactly `!canCalculate`: open edges, a
+ * bad number, a missing hull and a solve in flight are about the app's ability
+ * to run, never about whether the answer on screen is current. While a solve is
+ * in flight the stamp has not moved, so the look is 'current' AND disabled —
+ * which renders exactly like today.
+ */
+const LOOK_CLASSES: Record<CalculateLook, string> = {
+  off: BRIGHT_LOOK,
+  stale: BRIGHT_LOOK,
+  current: QUIET_LOOK,
+}
 
 interface ConditionsPanelProps {
   inputs: InputFields
@@ -15,6 +58,8 @@ interface ConditionsPanelProps {
   isCalculating: boolean
   progress: { done: number; total: number } | null
   canCalculate: boolean
+  /** What the button says about the answer on screen — the OTHER axis from `canCalculate`. */
+  look: CalculateLook
   hasMesh: boolean
   watertight: boolean
   openEdgeCount: number
@@ -104,6 +149,7 @@ export default function ConditionsPanel({
   isCalculating,
   progress,
   canCalculate,
+  look,
   hasMesh,
   watertight,
   openEdgeCount,
@@ -170,7 +216,7 @@ export default function ConditionsPanel({
             type="button"
             onClick={onCalculate}
             disabled={!canCalculate}
-            className="ml-auto h-8 rounded-md bg-accent-500 px-4 text-[13px] font-semibold text-accent-ink transition-colors hover:bg-accent-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:border disabled:border-line-2 disabled:bg-panel-2 disabled:text-ink-3"
+            className={LOOK_CLASSES[look]}
           >
             {isCalculating ? 'Calculating…' : 'Calculate'}
           </button>

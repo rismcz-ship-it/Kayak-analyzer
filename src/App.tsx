@@ -7,6 +7,7 @@ import ResultsPanel from './components/ResultsPanel'
 import SettingsPanel from './components/SettingsPanel'
 import { UnitsProvider } from './components/UnitsProvider'
 import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
+import { calculateLook } from './lib/analysis-currency'
 import {
   addRosterRecord,
   COMPARE_STORAGE_KEY,
@@ -16,6 +17,7 @@ import {
   readRoster,
   recordFromSolve,
   rosterWriteRisk,
+  type SlotInputs,
   writeRoster,
 } from './lib/compare'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
@@ -74,6 +76,23 @@ export interface AppShellProps {
 export function AppShell({ store, settingsError, rosterError, onRosterError }: AppShellProps) {
   const [mesh, setMesh] = useState<LoadedMesh | null>(null)
   const [trimResult, setTrimResult] = useState<TrimSolveResult | null>(null)
+  /**
+   * The conditions the result ON SCREEN was solved at — the stamp the
+   * out-of-date flag and the results panel's water line both read from.
+   *
+   * It is the run's OWN values, built once in the `.then` and shared with the
+   * roster record, so the flag and the record cannot drift apart: a second
+   * literal built from the FORM's fields would describe whatever is typed now
+   * rather than what the solver consumed, and an edit mid-flight would then
+   * mark an answer stale against conditions it never saw.
+   *
+   * NO TIMESTAMPS and NO MESH TERM: a mesh load already blanks the result
+   * (`handleLoaded`), so a stale answer can never survive one, and comparing
+   * geometry would need a hash the page cannot always produce. That is why the
+   * stamp is cleared beside EVERY `setTrimResult(null)` — the three sites below
+   * — and why it holds five numbers and nothing else.
+   */
+  const [solvedInputs, setSolvedInputs] = useState<SlotInputs | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
   const [isCalculating, setIsCalculating] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
@@ -107,6 +126,12 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   const lcgPercent = parsedInputs.lcgPercent
   const kgMm = parsedInputs.kgMm
   const inputError = parsedInputs.inputError
+  // The heel the solve APPLIES, spelled once for the whole shell: the slider's
+  // value while the fixed-heel toggle is on, 0 while it is off (the slider is a
+  // LEFTOVER then, and its number is not a condition). `calculateDraft` hands it
+  // to the run, the viewer poses the hull with it, and the stamp below carries
+  // it — one rule, three readers, so none of them can apply the raw slider.
+  const appliedHeel = inputs.showHeelInput ? inputs.heelDeg : 0
 
   // Persist the valid values whenever they change. An incomplete form keeps
   // the last good set rather than writing the empty one. What gets written -
@@ -314,6 +339,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       // Invalidate stale hydrostatics immediately. No auto-calculation here —
       // the user must orient the hull then click "Calculate Draft".
       setTrimResult(null)
+      // The stamp dies with the result: a mesh load already blanks the answer,
+      // which is why the out-of-date flag needs no mesh term of its own.
+      setSolvedInputs(null)
       setDraftError(null)
       setProgress(null)
       setIsCalculating(false)
@@ -391,6 +419,20 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             (trim) => {
               if (calcToken.current !== token || !mountedRef.current) return
               setTrimResult(trim)
+              // The stamp: this run's OWN conditions — the four values the
+              // closure was called with, the applied heel included, never the
+              // form's fields, which may have moved on while the worker ran.
+              // Built ONCE here and shared with the record below, so the
+              // out-of-date flag and the roster entry cannot describe
+              // different solves.
+              const solved: SlotInputs = {
+                weightKg,
+                lcgPctLwl: lcgPercent,
+                kgMm,
+                heelDeg,
+                water: settings.water,
+              }
+              setSolvedInputs(solved)
               setIsCalculating(false)
               setProgress(null)
               // The hull is now identified in the session cache, so picking
@@ -399,20 +441,13 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               rememberMesh(meshCacheRef.current, current)
               // Auto-roster (design spec Part 1): every successful home solve
               // leaves a record behind; deleting stays manual. The inputs are
-              // this run's OWN four values — the applied heel included — so
-              // the record reproduces the result sitting beside it. An empty
-              // hash means the page could not hash the file, so the record
-              // could never be matched to its STL again and none is written.
+              // the stamp above — this run's OWN values — so the record
+              // reproduces the result sitting beside it. An empty hash means the
+              // page could not hash the file, so the record could never be
+              // matched to its STL again and none is written.
               if (current.sha256Hex !== '') {
                 try {
-                  addRecord(
-                    recordFromSolve(
-                      current.fileName,
-                      current.sha256Hex,
-                      { weightKg, lcgPctLwl: lcgPercent, kgMm, heelDeg, water: settings.water },
-                      trim,
-                    ),
-                  )
+                  addRecord(recordFromSolve(current.fileName, current.sha256Hex, solved, trim))
                 } catch {
                   // The roster is auxiliary: the solve succeeded and its
                   // numbers are on screen. The values reaching this path are
@@ -437,6 +472,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               }
               if (calcToken.current !== token || !mountedRef.current) return
               setTrimResult(null)
+              // Beside every clear of the result: the stamp describes a result
+              // that is no longer on screen, so an error must not leave it
+              // behind for the flag to read as current.
+              setSolvedInputs(null)
               setDraftError(err instanceof Error ? err.message : 'Draft calculation failed.')
               setIsCalculating(false)
               setProgress(null)
@@ -445,6 +484,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       } catch (err) {
         if (!mountedRef.current) return
         setTrimResult(null)
+        setSolvedInputs(null)
         setDraftError(err instanceof Error ? err.message : 'Draft calculation failed.')
         setIsCalculating(false)
         setProgress(null)
@@ -469,15 +509,16 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       setDraftError(inputError ?? 'The inputs must be numbers.')
       return
     }
-    const appliedHeel = inputs.showHeelInput ? inputs.heelDeg : 0
     // The water reaches the solve through `runCalculation` below, which names
     // it in its own list — so a settings change rebuilds that closure and this
     // one with it, without this list carrying a term it never reads.
     runCalculation(weightKg, lcgPercent, kgMm, appliedHeel, mesh)
   }, [
     mesh,
-    inputs.showHeelInput,
-    inputs.heelDeg,
+    // `appliedHeel` carries the two `inputs` terms this closure used to name:
+    // the toggle and the slider reach it through the one hoisted rule, so the
+    // list gets shorter rather than longer.
+    appliedHeel,
     weightKg,
     lcgPercent,
     kgMm,
@@ -526,6 +567,22 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     kgMm !== null && s !== undefined && kgMm > s.bounds.size.z
       ? `KG ${lengthMm(kgMm, settings.units)} is above the deck (${lengthMm(s.bounds.size.z, settings.units)} of hull) — GM stops meaning anything up there.`
       : null
+
+  // The conditions NOW on screen, in the shape the flag compares — null when
+  // any of the three numbers is missing, because an empty field is not a
+  // condition: there is nothing to be current against, so an incomplete form
+  // reads 'off' rather than 'stale'. The heel and the water here are the two
+  // values a run would consume, not the raw slider, which is what makes this an
+  // honest pair with the stamp.
+  const currentInputs: SlotInputs | null =
+    weightKg !== null && lcgPercent !== null && kgMm !== null
+      ? { weightKg, lcgPctLwl: lcgPercent, kgMm, heelDeg: appliedHeel, water: settings.water }
+      : null
+  // Derived per render from the stamp against the form — nothing is stored
+  // between them, and a units change cannot reach it (`SlotInputs` carries no
+  // unit system). With no stamp the look is 'off': quiet, and the button stays
+  // enabled so a first solve is still one click away.
+  const look = calculateLook(currentInputs, solvedInputs)
 
   // The one gate the Calculate button and the run share: a hull, a closed one,
   // three usable numbers, and no solve already in flight.
@@ -576,7 +633,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             <AnalyzeStage
               mesh={mesh}
               result={trimResult}
-              heelDeg={inputs.showHeelInput ? inputs.heelDeg : 0}
+              heelDeg={appliedHeel}
               onLoaded={handleLoaded}
               modelsPath={settings.modelsPath}
             />
@@ -589,6 +646,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               isCalculating={isCalculating}
               progress={progress}
               canCalculate={canCalculate}
+              look={look}
               hasMesh={mesh !== null}
               watertight={s?.watertight.watertight ?? true}
               openEdgeCount={s?.watertight.openEdgeCount ?? 0}
@@ -599,7 +657,12 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               maxDim={maxDim}
               onApplyScale={applyScale}
             >
-              <ResultsPanel result={trimResult} mesh={mesh} solving={isCalculating} />
+              <ResultsPanel
+                result={trimResult}
+                solvedWater={solvedInputs?.water ?? null}
+                mesh={mesh}
+                solving={isCalculating}
+              />
             </ConditionsPanel>
           </div>
           <div className={tab === 'compare' ? 'flex min-h-0 flex-1' : 'hidden'}>

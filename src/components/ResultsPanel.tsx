@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { waterStampLine } from '../lib/analysis-currency'
 import { fmt, signed } from '../lib/format'
 import { endTipWetsBeforeVanishing, gzMarks } from '../lib/gz-marks'
-import type { TrimSolveResult } from '../lib/hydrostatics'
+import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
 import { lengthMmTo } from '../lib/units'
 import GzChart from './GzChart'
 import { useUnits } from './UnitsProvider'
@@ -9,6 +10,12 @@ import type { LoadedMesh } from './Upload'
 
 interface ResultsPanelProps {
   result: TrimSolveResult | null
+  /**
+   * The water the result was solved in — the stamp beside the result state,
+   * which the out-of-date flag reads too. Null exactly when there is no result
+   * to describe, so this line can never outlive the numbers under it.
+   */
+  solvedWater: WaterKind | null
   mesh: LoadedMesh | null
   /** A solve is in flight: the numbers on screen would be stale, so show dashes. */
   solving: boolean
@@ -132,7 +139,7 @@ function EmptyChart() {
  * flight the previous numbers are withheld rather than shown as if they
  * answered the conditions now on screen.
  */
-export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProps) {
+export default function ResultsPanel({ result, solvedWater, mesh, solving }: ResultsPanelProps) {
   const shown = solving ? null : result
   const [showAll, setShowAll] = useState(false)
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -169,6 +176,12 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
   const endTip = shown?.endTipImmersionDeg ?? null
   const endTipFirst =
     shown && marks ? endTipWetsBeforeVanishing(shown.endTipImmersionDeg, marks) : null
+  // Which water these numbers were solved in. Read from the SAME stamp the
+  // out-of-date flag on the Calculate button reads, so there is no second place
+  // the water can be read from and no new field on the result; gated on `shown`
+  // like every number below it — no line while a solve is in flight, and none
+  // when there is no result to describe.
+  const waterLine = shown && solvedWater !== null ? waterStampLine(solvedWater) : null
 
   const trimNote = shown
     ? Math.abs(shown.trimDeg) < 0.05
@@ -196,6 +209,7 @@ export default function ResultsPanel({ result, mesh, solving }: ResultsPanelProp
         A footer outside the scrollport cannot have anything under it.
       */}
       <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-4">
+        {waterLine !== null && <p className="mb-3 text-[11px] text-ink-3">{waterLine}</p>}
         <div className="grid grid-cols-3 gap-3 border-b border-line pb-4">
           {/* Every mm in the Keys is a length readout, and the thresholds the
               notes compare against (100 mm, and the GM tone band) stay
