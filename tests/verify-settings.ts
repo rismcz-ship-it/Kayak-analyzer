@@ -1,15 +1,16 @@
 // The settings bag: water, units, default conditions, models path.
 //
 // Why this suite exists: the settings used to be literals inside the
-// component and nothing in `tests/` reached them. `settings.ts` is now the
-// third storage bag beside `inputs.ts` and `compare.ts`, so it carries the
-// same gate they do. Three failure modes from this repo's own history are
-// pinned here, all able to return silently:
+// component and nothing in `tests/` reached them. `settings.ts` is the storage
+// bag beside `compare.ts` — and since the inputs stopped persisting, it holds
+// the app's ONLY durable conditions, so it carries the same gate the other
+// bags do. Three failure modes from this repo's own history are pinned here,
+// all able to return silently:
 //
 //  1. A HOSTILE BAG MUST NOT STOP THE BOOT. Absent key, malformed JSON, a
 //     wrong-typed entry, a reader that throws: every one degrades to
-//     `DEFAULT_SETTINGS`, exactly as `readStoredInputs` degrades to its own
-//     defaults.
+//     `DEFAULT_SETTINGS`. This bag is now the app's only durable conditions
+//     store, so a launch that reads it must always be able to start.
 //
 //  2. DEGRADATION IS PER FIELD, NOT WHOLESALE. A stored `water: 'brine'`
 //     must not also reset the user's units, defaults or models path - a

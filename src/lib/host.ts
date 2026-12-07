@@ -119,10 +119,11 @@ export async function readStlBytes(path: string): Promise<ArrayBuffer> {
  * consume it already publish.
  *
  * `write` is a `StorageWriter` (a `(key, value) => void` accepts any return
- * type, so `writeRoster` and the inputs effect take it unchanged) PLUS the
- * promise that settles once this write has reached the transport. That promise
- * is the whole point of it: the storage behind the store is asynchronous now,
- * so the caller that needs to know the outcome cannot catch it.
+ * type, so `writeRoster` and the settings write-through take it unchanged) PLUS
+ * the promise that settles once this write has reached the transport. That
+ * promise is the whole point of it: the storage behind the store is
+ * asynchronous now, so the caller that needs to know the outcome cannot catch
+ * it.
  */
 
 export interface SettingsStore {
@@ -148,10 +149,11 @@ export type WriteFailure = (key: string, cause: string) => void
 /**
  * A synchronous key/value store over an asynchronous whole-bag transport.
  *
- * The read side is HYDRATED before the app renders anything: `readStoredInputs`
- * and `readRoster` are called in state initialisers, and returning defaults
- * until a disk read resolved would boot the app with the wrong inputs and then
- * change them under the user. So `App.tsx` awaits this before mounting the shell.
+ * The read side is HYDRATED before the app renders anything: the settings bag,
+ * the roster and the home form's seed all read through it in state initialisers,
+ * and returning defaults until a disk read resolved would boot the app with the
+ * wrong conditions and then change them under the user. So `App.tsx` awaits
+ * this before mounting the shell.
  *
  * The write side is write-through: the bag is updated in memory immediately and
  * the transport is scheduled right behind it. It never THROWS - the transport

@@ -8,10 +8,15 @@ import {
   type SlotInputs,
   slotConditions,
 } from '../lib/compare'
-import { fmt } from '../lib/format'
-import { HEEL_MAX, HEEL_MIN, type NumericInputs, parseInputs, scaleNotice } from '../lib/inputs'
+import {
+  HEEL_MAX,
+  HEEL_MIN,
+  type NumericInputs,
+  parseInputs,
+  scaleNotice,
+  seedInputFields,
+} from '../lib/inputs'
 import type { UnitSystem } from '../lib/settings'
-import { lengthMmTo, massKgTo } from '../lib/units'
 import type { SlotState } from './CompareView'
 import Switch from './Switch'
 import { useUnits } from './UnitsProvider'
@@ -89,18 +94,14 @@ interface SlotPanelProps {
  * Compare tab's "add a model" path, a slot with no hull from the store - still
  * has a slot, so these never need a fallback number.
  *
- * CompareView keys this panel on the session's units too, so switching units
- * remounts it and these are read again - no effect rewrites a string under
- * someone's cursor.
- *
- * LCG is a percentage in both systems and keeps its own plain spelling.
+ * The spelling is `seedInputFields`'s — the one the home tab and the Settings
+ * page read their defaults with — so a slot that a record picked from the
+ * roster opens on exactly the numbers that page describes. CompareView keys this
+ * panel on the session's units too, so switching units remounts it and these
+ * are read again: no effect rewrites a string under someone's cursor.
  */
 function fieldStrings(inputs: SlotInputs, units: UnitSystem): NumericInputs {
-  return {
-    weightInput: fmt(massKgTo(inputs.weightKg, units), 1),
-    lcgInput: String(inputs.lcgPctLwl),
-    kgInput: fmt(lengthMmTo(inputs.kgMm, units), 1),
-  }
+  return seedInputFields(inputs, units)
 }
 
 /**
@@ -205,8 +206,8 @@ export default function SlotPanel({
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
   // toggle off the slot solves at 0 whatever the slider last read. The toggle
   // opens the way the SLOT's heel says: a non-zero one could only have been
-  // carried in with the toggle on, which is the same rule `readStoredInputs`
-  // boots the home form with.
+  // carried in with the toggle on, which is the same rule a non-zero restored
+  // heel used to boot the home form with.
   const [showHeel, setShowHeel] = useState(() => slot.inputs.heelDeg !== 0)
   // The STL that does not hash to this record's, awaiting an explicit choice.
   const [mismatch, setMismatch] = useState<LoadedMesh | null>(null)

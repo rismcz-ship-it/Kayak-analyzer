@@ -19,7 +19,7 @@
  * The restore path shares one gate with the form: a record's inputs are
  * judged by the same `*Usable` predicates `inputs.ts` exports, so a stored
  * value the form rejects cannot enter the roster through the back door. And
- * like `readStoredInputs`, a hostile roster — absent key, non-JSON, a JSON
+ * like the settings bag's own read, a hostile roster — absent key, non-JSON, a JSON
  * non-array, wrong-typed entries, a reader that throws — degrades to [] or a
  * filtered roster with the valid siblings kept. The Compare tab must render.
  *
@@ -469,7 +469,7 @@ export function encodeRoster(records: RunRecord[]): string {
  * Read the persisted roster, or [] — never a throw, never a partial crash.
  *
  * Anything untrustworthy falls back to nothing, exactly as
- * `readStoredInputs` does: a note written into the browser's storage must
+ * the settings bag's read does: a note written into the browser's storage must
  * never stop the Compare tab from rendering. Entries that fail validation
  * are dropped individually, so one corrupt record cannot take the valid
  * siblings with it.

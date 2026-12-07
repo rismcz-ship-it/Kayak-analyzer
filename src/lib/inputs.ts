@@ -1,20 +1,27 @@
 /**
  * The app's input layer: what counts as a number, what range each input is
- * allowed, how the form validates itself and how the browser remembers a set
- * of inputs. It lives in its own module, out of the component, for one reason:
- * `App.tsx` held all of it privately and nothing in `tests/` could import it,
- * so the whole path from a keystroke to a solve ran with no assertions. That is
- * the defect class that produced Task 6's untested gates and Task 9's
- * unreachable JSX condition, and the fix here is the repo's own seam — the same
- * one `gz-marks.ts` uses — pulled over to the inputs.
+ * allowed, and how the form validates itself. It lives in its own module, out
+ * of the component, for one reason: `App.tsx` held all of it privately and
+ * nothing in `tests/` could import it, so the whole path from a keystroke to a
+ * solve ran with no assertions. That is the defect class that produced Task 6's
+ * untested gates and Task 9's unreachable JSX condition, and the fix here is the
+ * repo's own seam — the same one `gz-marks.ts` uses — pulled over to the inputs.
  *
- * One rule holds the module together: the FORM and the RESTORE share one gate.
- * `parseInputs` and `readStoredInputs` judge every value with the same
- * `*Usable` predicate below, so a value the form rejects can never be one the
- * restore offers — that sharing is what stops a stored `kgMm: 0` booting the
- * app with Calculate permanently disabled. Every bound is therefore exported
- * once and read by both paths, and `verify-inputs.ts` drives each of them
- * through both.
+ * The conditions themselves are NOT persisted any more: the Settings bag is the
+ * one durable store (its "Default conditions" group), and every launch — and
+ * each empty Compare slot — starts from it through `defaultInputFields` below.
+ * What the user types afterwards lives in React state for that session only, so
+ * reopening the app always shows the conditions the user chose as their
+ * defaults rather than the last session's leftovers. That is the fix for the
+ * KG bug this module shipped with: the form restored a stored `kgMm: 300` over
+ * a saved default of 280, and no amount of editing the default could move it.
+ *
+ * One rule still holds the module together: the FORM and the SETTINGS DEFAULTS
+ * share one gate. `parseInputs` and the bag's own validation (`settings.ts`)
+ * judge every value with the same `*Usable` predicate below, so a value the
+ * form rejects can never be one the bag offers. Every bound is therefore
+ * exported once and read by both paths, and `verify-inputs.ts` drives each of
+ * them through both.
  *
  * Layering, stated so it is not a surprise: the imports are `fmt` for the
  * scale notices, the *type* `ScaleAdvice` (erased at compile time) and one
@@ -25,8 +32,9 @@
  * second copy of it free to drift from the one the solver uses.
  *
  * Units enter here, at the parse edge, and only here: the FORM may be typed in
- * kilograms or pounds and the STORAGE is always kg/mm, so the conversion lives
- * between the field string and the shared predicate rather than beside it. The
+ * kilograms or pounds and the DEFAULTS are always kg/mm, so the conversion
+ * lives between the field string and the shared predicate rather than beside
+ * it. The
  * predicates keep judging kg and mm — one gate, one set of bounds — and
  * `respellInputFields` is the single place a typed value changes unit, which
  * is why switching units can never move a stored number or fire the Compare
@@ -64,9 +72,6 @@ export const KG_MAX = 1000
 export const HEEL_MIN = -30
 export const HEEL_MAX = 30
 
-/** Versioned so a future schema change can tell its own entries apart. */
-export const INPUTS_STORAGE_KEY = 'kayak-analyzer.inputs.v1'
-
 /** The three text fields; the numbers are derived from these, never the reverse. */
 export type NumericInputs = {
   weightInput: string
@@ -93,20 +98,11 @@ export type ParsedInputs = {
   inputError: string | null
 }
 
-/** The state the app persists when it has a complete, valid form. */
-export type PersistableInputs = {
-  weightKg: number | null
-  lcgPercent: number | null
-  kgMm: number | null
-  heelDeg: number
-  showHeelInput: boolean
-}
-
 /**
- * The storage read the module needs, and no more. It is a function rather than
+ * The storage read the modules need, and no more. It is a function rather than
  * `Storage` so a test can hand it a bag of strings, a throwing stub or nothing
  * at all, and so the browser's storage can throw on *access* (private mode)
- * with the throw still happening inside this module's try/catch.
+ * with the throw still happening inside the reading module's own try/catch.
  */
 export type StorageReader = (key: string) => string | null
 
@@ -137,9 +133,112 @@ function inRange(value: number, min: number, max: number): boolean {
 }
 
 /**
+ * A number spelled as a field STRING the FORM will accept — not merely one a
+ * reader would recognise.
+ *
+ * Two things make a naive spelling unusable, and both fail the way this module
+ * exists to prevent: silently, with the app booted and Calculate disabled.
+ * First `fmt` groups thousands and `toNumber` cannot read "1,000" — the shared
+ * gate accepts a KG of exactly 1000 mm, so the grouped spelling is reported as
+ * "enter a number". Second, ROUNDING is not free: a default sitting on a band
+ * edge can round across it. 1000 mm is 39.3701 in, whose one-decimal spelling
+ * "39.4" re-parses to 1000.76 mm and is refused; and a KG of 0.5 mm spells "0"
+ * in inches, which the gate rejects because a KG must be ABOVE zero. So the
+ * spelling is tested against the very predicate the form uses and stepped one
+ * display increment inward until it passes — the field always opens on a number
+ * the app can solve at, and it opens on the INTENDED one whenever that one
+ * round-trips (75 kg still seeds "75", not "75.0").
+ *
+ * The direction is read off the failed re-parse: a spelling that landed ABOVE
+ * the number crossed the ceiling, so it steps down; one that landed below
+ * crossed the floor, and steps up.
+ *
+ * A bounded walk rather than an open loop: a rounding error is half a display
+ * increment wide and a step is a whole one, so an IN-BAND value clears on the
+ * first or second try. The walk covers a few display steps, not the thousands
+ * of mm between an out-of-band value and the band, so exhausting it means no
+ * spelling exists within reach — and there the value's OWN natural spelling is
+ * returned: untested, but parseable and honest, so an out-of-band caller gets
+ * the number it asked for and the form's range error beneath it rather than a
+ * stepped string nobody ever checked. A non-finite value spells as the empty
+ * string, the one spelling `toNumber` refuses cleanly, so no path can park
+ * "NaN" in a field. Both failure shapes are unreachable through the settings
+ * bag, which validates every default with these same predicates.
+ */
+function spellField(
+  value: number,
+  usable: (v: number) => boolean,
+  toDisplay: (v: number, u: UnitSystem) => number,
+  fromDisplay: (v: number, u: UnitSystem) => number,
+  units: UnitSystem,
+): string {
+  // No honest spelling exists for a non-finite value: the empty string is the
+  // one `toNumber` refuses cleanly, so the field reports "enter a number"
+  // instead of parking "NaN" in a box nobody can fix.
+  if (!Number.isFinite(value)) return ''
+  // The display grid the fields are spelled on: the readout's own one-decimal
+  // rounding, with the grouping taken out so `toNumber` can read it back.
+  const STEP = 0.1
+  const MAX_STEPS = 8
+  let shown = toDisplay(value, units)
+  // The value's own spelling, kept aside for the failure path below.
+  const natural = fmt(shown, 1).replace(/,/g, '')
+  let text = natural
+  for (let step = 0; step < MAX_STEPS; step += 1) {
+    const typed = toNumber(text)
+    const native = typed === null ? null : fromDisplay(typed, units)
+    if (native !== null && usable(native)) return text
+    shown += native !== null && native < value ? STEP : -STEP
+    text = fmt(shown, 1).replace(/,/g, '')
+  }
+  return natural
+}
+
+/**
+ * The three field STRINGS a form opens with: the default conditions — kg/mm,
+ * the only form the Settings bag and a Compare slot ever store them in —
+ * spelled in the session's own unit, each one checked against the form's own
+ * gate.
+ *
+ * One spelling for the three surfaces that seed a form, because they must not
+ * disagree: the home tab at launch, the Settings page's own default fields and
+ * a Compare slot's conditions are the SAME numbers read by the same user, and
+ * "39.4" in one box against "39.3" in another would be two answers to one
+ * question. The per-field fallbacks are the frozen spec's own (75 / 52 /
+ * `DEFAULT_KG_MM`), so a partial — or non-finite — default record degrades per
+ * field on exactly those, never on 0, which `Number('')` already taught this
+ * module is a dangerous way to spell "absent".
+ */
+export function seedInputFields(
+  defaults: Partial<DefaultConditions>,
+  units: UnitSystem = 'metric',
+): NumericInputs {
+  const num = (value: number | undefined, fallback: number): number =>
+    value !== undefined && Number.isFinite(value) ? value : fallback
+  return {
+    weightInput: spellField(num(defaults.weightKg, 75), weightUsable, massKgTo, massKgFrom, units),
+    // LCG is a percentage in both systems — unit-free — and it is the one
+    // condition `compare.ts` compares EXACTLY (sameSlotInputs,
+    // conditionsDiffer), so it keeps the exact spelling `String` gives it rather
+    // than the display digit: a rounded "52.3" over a saved 52.25 would solve
+    // at 52.3 and read as changed conditions against its own record. The
+    // display rounding would also hide a value the user can never see again —
+    // the field is the only place a stored default is ever spelled out.
+    lcgInput: String(num(defaults.lcgPctLwl, 52)),
+    kgInput: spellField(
+      num(defaults.kgMm, DEFAULT_KG_MM),
+      kgUsable,
+      lengthMmTo,
+      lengthMmFrom,
+      units,
+    ),
+  }
+}
+
+/**
  * One named predicate per field, shared by the input validation and the
- * restore path — the single gate that keeps a stored value the form rejects
- * (a KG of 0) from booting the app with Calculate permanently disabled.
+ * settings bag's own read — the single gate that keeps a value the form rejects
+ * (a KG of 0) from ever becoming a default the app boots with.
  */
 export const weightUsable = (value: number): boolean => inRange(value, WEIGHT_MIN, WEIGHT_MAX)
 export const lcgUsable = (value: number): boolean => inRange(value, LCG_MIN, LCG_MAX)
@@ -260,7 +359,10 @@ export function respellInputFields(
     if (typed === null) return raw
     const native = fromDisplay(typed, from)
     if (!usable(native)) return raw
-    return fmt(toDisplay(native, to), 1)
+    // The same guarded spelling a launch seeds with: a field holding a value on
+    // a band edge (a KG of exactly 1000 mm) must not become an unparseable or
+    // out-of-range string merely for being read in another unit.
+    return spellField(native, usable, toDisplay, fromDisplay, to)
   }
   return {
     weightInput: respellOne(fields.weightInput, weightUsable, massKgFrom, massKgTo),
@@ -272,8 +374,8 @@ export function respellInputFields(
 /**
  * The single validation point for the three inputs. Everything that needs to
  * know whether a solve is currently legitimate goes through it — the render,
- * the disabled condition, the persist effect and the click handler — so the
- * button's state and the run cannot disagree about what is valid. Each field
+ * the disabled condition and the click handler — so the button's state and the
+ * run cannot disagree about what is valid. Each field
  * is judged on its own, so a cleared weight neither blanks the KG nor hides
  * the warning about it.
  *
@@ -317,76 +419,30 @@ export function parseInputs(fields: NumericInputs, units: UnitSystem = 'metric')
 }
 
 /**
- * Read the persisted inputs once, at mount. Anything untrustworthy — no
- * localStorage at all (or one that throws on access), malformed JSON, a value
- * out of today's range — falls back per field, and a throw falls back entirely.
- * A stored value the current rules reject is not better than the default, and
- * a note written into the browser's storage must never stop the app from
- * booting.
+ * The form a launch starts from: the Settings bag's default conditions spelled
+ * as the three field STRINGS, in the session's own unit, with no heel.
  *
- * The storage stays in kg/mm exactly as it always was: what is re-spelled is
- * the three FIELD STRINGS, so an imperial session reads the very same stored
- * numbers as pounds and inches. The per-field fallbacks are passed in rather
- * than written here — the settings' default conditions are the values a first
- * run (and an empty Compare slot) starts from, and a second copy of them in
- * this module would be free to drift from the one the settings tab edits.
+ * This is the app's only durable conditions path — what the user types during a
+ * session is written nowhere, so every launch lands on the defaults set in
+ * Settings rather than on the previous session's leftovers (the KG defect this
+ * replaced: a stored 300 outranking a saved 280 forever). The strings are
+ * `seedInputFields`'s — the same spelling the Settings page and a Compare slot
+ * open with — and a partial or non-finite `defaults` degrades per field on the
+ * frozen spec's own fallbacks.
+ *
+ * Heel starts at 0 with the toggle off: it is not a default condition, and a
+ * heel surviving from an earlier session would apply a condition nobody in this
+ * one asked for.
  */
-export function readStoredInputs(
-  read: StorageReader,
+export function defaultInputFields(
   defaults: Partial<DefaultConditions> = {},
   units: UnitSystem = 'metric',
 ): InputFields {
-  let stored: Record<string, unknown> = {}
-  try {
-    const raw = read(INPUTS_STORAGE_KEY)
-    if (raw !== null) {
-      const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed === 'object' && parsed !== null) {
-        stored = parsed as Record<string, unknown>
-      }
-    }
-  } catch {
-    // Private mode, a disabled storage API, hand-edited JSON: keep the
-    // defaults below instead of failing the boot.
-  }
-  const numIn = (key: string, usable: (value: number) => boolean, fallback: number): number => {
-    const value = stored[key]
-    return typeof value === 'number' && Number.isFinite(value) && usable(value) ? value : fallback
-  }
-  const weightKg = numIn('weightKg', weightUsable, defaults.weightKg ?? 75)
-  const lcgPercent = numIn('lcgPercent', lcgUsable, defaults.lcgPctLwl ?? 52)
-  const kgMm = numIn('kgMm', kgUsable, defaults.kgMm ?? DEFAULT_KG_MM)
-  const heelDeg = numIn('heelDeg', heelUsable, 0)
   return {
-    // The display of the restored number, in the session's own unit and with
-    // the readout's own rounding — which for metric is the number itself.
-    weightInput: fmt(massKgTo(weightKg, units), 1),
-    lcgInput: fmt(lcgPercent, 1),
-    kgInput: fmt(lengthMmTo(kgMm, units), 1),
-    heelDeg,
-    // A non-zero heel only exists because the toggle was on when it was
-    // saved. Restoring it in the off state would silently not apply it.
-    showHeelInput: heelDeg !== 0,
+    ...seedInputFields(defaults, units),
+    heelDeg: 0,
+    showHeelInput: false,
   }
-}
-
-/**
- * The record to persist, or null when there is nothing honest to write: an
- * incomplete form keeps the last good set rather than writing the empty one.
- *
- * The APPLIED heel is the value stored, not the slider's leftover — with the
- * toggle off the fixed heel is 0 whatever the slider still reads, and storing
- * the slider value would resurrect a heel the user switched off on the next
- * reload.
- */
-export function encodeStoredInputs(fields: PersistableInputs): string | null {
-  if (fields.weightKg === null || fields.lcgPercent === null || fields.kgMm === null) return null
-  return JSON.stringify({
-    weightKg: fields.weightKg,
-    lcgPercent: fields.lcgPercent,
-    kgMm: fields.kgMm,
-    heelDeg: fields.showHeelInput ? fields.heelDeg : 0,
-  })
 }
 
 /**

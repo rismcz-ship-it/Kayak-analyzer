@@ -11,8 +11,8 @@
 //     non-JSON, a JSON non-array, entries with wrong-typed, missing or
 //     non-finite fields, and a reader that throws (private mode) must all
 //     yield [] or a filtered roster with the valid siblings kept — the tab
-//     renders, minus the junk. `readStoredInputs` established exactly this
-//     contract for the home inputs; the roster keeps it.
+//     renders, minus the junk. The inputs module used to establish exactly
+//     this contract with its own storage read; the roster keeps it.
 //
 //  2. THE ROUND TRIP MUST BE LOSSLESS. The spec promises a restored record
 //     feeds the whole comparison table and delta column with no blank rows —

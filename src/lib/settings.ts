@@ -2,9 +2,9 @@
  * The settings bag: the things a user sets once and forgets — water, units,
  * default conditions and the models folder. `AppShell` reads it once at mount
  * and writes it through on every change (no Save button), through the same
- * storage the inputs bag and the roster bag use; this module owns the key,
- * the validation and the defaults, so `tests/verify-settings.ts` can reach
- * all three the way `verify-inputs.ts` reaches its own.
+ * storage the roster bag uses; this module owns the key, the validation and
+ * the defaults, so `tests/verify-settings.ts` can reach all three the way
+ * `verify-inputs.ts` reaches its own.
  *
  * One rule holds the module together, and it is the same one
  * `inputs.ts` states: the FORM and the RESTORE share one gate. The default
@@ -92,8 +92,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * a value of the wrong type — falls back PER FIELD, and a throw falls back
  * entirely. A stored value the current rules reject is not better than the
  * default, and a note written into the browser's storage must never stop the
- * app from booting: the same contract `readStoredInputs` keeps for the
- * inputs bag.
+ * app from booting: the same contract the inputs module keeps for every
+ * storage-backed read it publishes.
  */
 export function readAppSettings(read: StorageReader): AppSettings {
   let stored: Record<string, unknown> = {}

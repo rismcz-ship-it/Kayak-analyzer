@@ -23,14 +23,7 @@ import {
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
-import {
-  encodeStoredInputs,
-  INPUTS_STORAGE_KEY,
-  type InputFields,
-  parseInputs,
-  readStoredInputs,
-  respellInputFields,
-} from './lib/inputs'
+import { defaultInputFields, type InputFields, parseInputs, respellInputFields } from './lib/inputs'
 import {
   type AppSettings,
   encodeAppSettings,
@@ -114,13 +107,13 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // alternative - an effect watching `settings.units` - left a one-render
   // window where the fields still held the OLD spelling while `parseInputs`
   // above read them in the NEW unit: a metric session's `75` parsed as
-  // seventy-five POUNDS for one render, and the persist effect below can
-  // write exactly that mis-parse to storage. Two `setState` calls in one
-  // event handler batch into a single render, so folding the respell in
-  // closes the window - and it covers any future units control, not just the
-  // Settings page's. `respellInputFields` is the one place a typed value
-  // changes unit, and a partial or unparseable field passes through
-  // byte-identical, so nobody's typing is rewritten.
+  // seventy-five POUNDS for one render, and nothing on screen could then
+  // disagree about what that number was. Two `setState` calls in one event
+  // handler batch into a single render, so folding the respell in closes the
+  // window - and it covers any future units control, not just the Settings
+  // page's. `respellInputFields` is the one place a typed value changes unit,
+  // and a partial or unparseable field passes through byte-identical, so
+  // nobody's typing is rewritten.
   const patchSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const nextUnits = patch.units
@@ -136,11 +129,11 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   )
 
   // Raw strings: what the user typed is state, the numbers are derived from
-  // it. That is what stops an empty field becoming 0. The reader is injected,
-  // not read off a global, so a storage that throws on ACCESS still throws
-  // inside the module's own try/catch and the boot survives.
+  // it. That is what stops an empty field becoming 0. The form starts from the
+  // settings bag's default conditions on EVERY launch — session values are not
+  // persisted, so reopening never lands on the previous session's numbers.
   const [inputs, setInputs] = useState<InputFields>(() =>
-    readStoredInputs(store.read, settings.defaults, settings.units),
+    defaultInputFields(settings.defaults, settings.units),
   )
   const parsedInputs = parseInputs(inputs, settings.units)
   const weightKg = parsedInputs.weightKg
@@ -154,32 +147,14 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // it — one rule, three readers, so none of them can apply the raw slider.
   const appliedHeel = inputs.showHeelInput ? inputs.heelDeg : 0
 
-  // Persist the valid values whenever they change. An incomplete form keeps
-  // the last good set rather than writing the empty one. What gets written -
-  // including the applied heel rather than the slider's leftover - is
-  // `encodeStoredInputs` in `lib/inputs.ts`, where `verify-inputs.ts` can reach
-  // it.
-  //
-  // No try/catch, and the returned promise is dropped: the store's write is
-  // queueing a bag write, so it cannot throw synchronously in either world, and
-  // this key has no banner of its own. A browser tab whose storage is full
-  // loses the note silently here exactly as it did before the port; the
-  // DESKTOP write's refusal is the one that must speak, and the store reports
-  // it to `App` through its own `onFailure`.
-  useEffect(() => {
-    const record = encodeStoredInputs({
-      weightKg,
-      lcgPercent,
-      kgMm,
-      heelDeg: inputs.heelDeg,
-      showHeelInput: inputs.showHeelInput,
-    })
-    if (record === null) return
-    void store.write(INPUTS_STORAGE_KEY, record)
-  }, [store, weightKg, lcgPercent, kgMm, inputs.showHeelInput, inputs.heelDeg])
+  // The session's conditions are deliberately NOT written anywhere: the Settings
+  // bag is the app's one durable conditions store, and every launch starts from
+  // it. A write-through here would be the bug this replaced — it re-persisted
+  // the session's KG over the saved default, so the next launch restored the
+  // stale value and no edit to the default could move it.
 
   // Write the settings bag through on every change — the same `store.write`
-  // the inputs effect uses, with the same rule (no try/catch, the promise
+  // the settings read used, with the same rule (no try/catch, the promise
   // dropped): a refused DESKTOP write is already reported by the store's
   // `onFailure`, and the banner above reports every key except the roster's,
   // so this third key is covered without touching that list.
@@ -696,7 +671,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
 /**
  * Boot: the only place left that knows which host it is on.
  *
- * The settings bag is read BEFORE the shell mounts. `readStoredInputs` and
+ * The settings bag is read BEFORE the shell mounts. `defaultInputFields` and
  * `readRoster` run in state initialisers, so on the desktop — where the bag is
  * one IPC round trip to a JSON file — rendering first would show the defaults
  * and then swap them under the user. Everything after the await is the same

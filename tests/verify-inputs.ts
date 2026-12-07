@@ -1,6 +1,6 @@
-// The pure input + persistence surface that used to live inside App.tsx.
+// The pure input surface that used to live inside App.tsx.
 //
-// Why this suite exists: `toNumber`, `parseInputs`, `readStoredInputs`,
+// Why this suite exists: `toNumber`, `parseInputs`, `defaultInputFields`,
 // `scaleNotice` and the four range predicates were module-private functions of
 // the component, and nothing in `tests/` ever imported that module — so the
 // whole layer between a keystroke and a solve ran with ZERO assertions. That is
@@ -18,25 +18,35 @@
 //     `toNumber` is the one place that decides what counts as a number, and it
 //     must never hand back 0 for an empty or blank string.
 //
-//  2. THE RANGES AND THE RESTORE PATH NOW SHARE ONE GATE. `parseInputs` and
-//     `readStoredInputs` judge every value with the same `*Usable` predicate,
-//     so a value the form rejects can never be one the restore offers - that
-//     sharing is what stops a stored `kgMm: 0` booting the app with Calculate
-//     permanently disabled. The suite asserts the sharing by driving each
-//     boundary through both paths.
+//  2. THE RANGES AND THE DEFAULTS SHARE ONE GATE. `parseInputs` and the
+//     settings bag's own validation judge every value with the same `*Usable`
+//     predicate, so a value the form rejects can never be one a launch starts
+//     from — that sharing is what stops a bad stored default booting the app
+//     with Calculate permanently disabled. The bag's half of that gate lives in
+//     `verify-settings.ts`; this suite drives the form's half.
 //
-// The heel rules are the quiet ones and get their own sections: a heel only
-// exists because the toggle was ON when it was saved, and what is persisted is
-// the APPLIED heel, not the slider's leftover — otherwise switching the toggle
-// off and reloading resurrects a heel the user had explicitly switched off.
+// The conditions are NOT persisted any more, and the suite pins the shape that
+// replaced it: the Settings bag is the one durable store, and
+// `defaultInputFields` (§5) is what every launch — and each empty Compare slot —
+// starts from. The KG defect this replaced is the point of the section: a
+// stored `kgMm: 300` used to outrank a saved default of 280 forever, so the
+// form now keeps what the user types in React state and writes it nowhere.
+// Heel goes the same way (§6): it is not a default condition, so every launch
+// starts at 0 with the toggle off rather than resurrecting one nobody asked
+// for.
+//
+// §5 also pins `seedInputFields`, the speller the three seed surfaces share:
+// a default that ROUNDS across a band edge must not boot the app with
+// Calculate disabled, which is a second, quieter way for the same defect to
+// return once the strings are spelled in inches.
 //
 // Task 5 adds the units seam, and with it two rules that can fail silently. The
-// PARSE EDGE (§11) converts the typed number into kg/mm BEFORE the shared
+// PARSE EDGE (§9) converts the typed number into kg/mm BEFORE the shared
 // predicate judges it, so an imperial form is judged by the same one gate —
 // a second set of bounds would be a second gate free to drift. The RE-SPELL
-// (§12) is the only place a typed value changes unit, and it may only touch a
+// (§10) is the only place a typed value changes unit, and it may only touch a
 // COMPLETE, VALID field: rewriting a partial string while someone types
-// destroys the input to preserve a value that is not there yet. And §13 pins
+// destroys the input to preserve a value that is not there yet. And §11 pins
 // the rule Task 7's out-of-date flag rests on — `SlotInputs` carries no units,
 // so a units switch re-spells the STRINGS and never the conditions.
 //
@@ -56,11 +66,10 @@ import {
 } from '../src/lib/compare.js'
 import type { ScaleAdvice } from '../src/lib/geometry.js'
 import {
-  encodeStoredInputs,
+  defaultInputFields,
   HEEL_MAX,
   HEEL_MIN,
   heelUsable,
-  INPUTS_STORAGE_KEY,
   type InputFields,
   KG_MAX,
   KG_MIN,
@@ -70,10 +79,9 @@ import {
   lcgUsable,
   type NumericInputs,
   parseInputs,
-  readStoredInputs,
   respellInputFields,
-  type StorageReader,
   scaleNotice,
+  seedInputFields,
   toNumber,
   WEIGHT_MAX,
   WEIGHT_MIN,
@@ -93,55 +101,10 @@ function check(ok: boolean, label: string, detail = ''): void {
   }
 }
 
-/** A reader that answers from a literal bag of stored JSON strings. */
-function storage(payloads: Record<string, string | null>): (key: string) => string | null {
-  return (key) => (key in payloads ? payloads[key] : null)
-}
-
-/**
- * A store holding exactly one payload under the app's key: a record to
- * stringify (as the app's persist effect writes it), the JSON text itself, or
- * nothing at all.
- */
-function oneStore(
-  payload: Record<string, unknown> | string | null,
-): (key: string) => string | null {
-  const text = payload === null || typeof payload === 'string' ? payload : JSON.stringify(payload)
-  return storage({ [INPUTS_STORAGE_KEY]: text })
-}
-
-/**
- * Parse a persist payload, reading "nothing was written" as an empty record so
- * a regression prints a FAIL line instead of throwing on `String(null)`.
- */
-function record(payloadText: string | null): Record<string, unknown> {
-  return payloadText === null ? {} : (JSON.parse(payloadText) as Record<string, unknown>)
-}
-
-/** A reader that stands in for a browser with storage disabled entirely. */
-const storageThrows = (): string | null => {
-  throw new Error('storage is disabled (private mode)')
-}
-
-/** The app's own persist payload, with the heel state as arguments. */
-function payload(
-  weightKg: number | null,
-  lcgPercent: number | null,
-  kgMm: number | null,
-  heelDeg: number,
-  showHeelInput: boolean,
-): string | null {
-  return encodeStoredInputs({ weightKg, lcgPercent, kgMm, heelDeg, showHeelInput })
-}
-
-/** A read that reports whether the throw escaped instead of being caught. */
-function captureRead(read: StorageReader): { threw: boolean; fields: InputFields | null } {
-  try {
-    return { threw: false, fields: readStoredInputs(read) }
-  } catch {
-    return { threw: true, fields: null }
-  }
-}
+// The storage helpers this suite used to carry are gone with the persist path:
+// nothing in the input layer reads or writes storage any more, so there is no
+// payload to fake and no hostile-read case to survive — the bag's own read is
+// the storage-facing one now, and `verify-settings.ts` pins its fallbacks.
 
 // --- 1. toNumber: '' is not a number, and it is certainly not 0 ------------
 
@@ -275,186 +238,209 @@ check(
 )
 check(kgRangeFirst.kgMm === null, 'that KG is not a usable number', String(kgRangeFirst.kgMm))
 
-// --- 5. readStoredInputs: the restore path shares the same gates ----------
+// --- 5. defaultInputFields: every launch starts from the defaults ----------
 
-console.log('\n=== 5. readStoredInputs — one gate for form and restore ===')
+console.log('\n=== 5. defaultInputFields — every launch starts from the defaults ===')
+// The KG defect this replaced, pinned: the launch seed is the default the user
+// saved in Settings, spelled as the strings the form parses — never a leftover
+// from an earlier session, because there is nothing left to restore.
+const seeded: InputFields = defaultInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 280 }, 'metric')
+check(seeded.weightInput === '75', 'a launch seeds the default weight')
+check(seeded.lcgInput === '52', 'a launch seeds the default LCG')
+check(seeded.kgInput === '280', 'a launch seeds the saved default KG', seeded.kgInput)
+check(seeded.heelDeg === 0, 'a launch starts upright')
+check(seeded.showHeelInput === false, 'with the fixed-heel toggle off')
+
+// A caller's own conditions seed the same way: this is the exact call the app
+// makes with the bag's contents, and what an empty Compare slot is built from.
+const custom = defaultInputFields({ weightKg: 85, lcgPctLwl: 48.5, kgMm: 300 }, 'metric')
+check(custom.weightInput === '85', 'a saved default seeds its own weight', custom.weightInput)
+check(custom.lcgInput === '48.5', 'a saved default seeds its own LCG', custom.lcgInput)
+check(custom.kgInput === '300', 'a saved default seeds its own KG', custom.kgInput)
+
+const noDefaults = defaultInputFields({}, 'metric')
+check(noDefaults.weightInput === '75', 'an empty defaults record falls back to 75 kg')
+check(noDefaults.lcgInput === '52', 'an empty defaults record falls back to 52 %')
+check(noDefaults.kgInput === '280', 'an empty defaults record falls back to 280 mm')
+
+// Partial records degrade PER FIELD, so one absent default cannot blank the
+// form the way a missing storage entry once could.
+const partial = defaultInputFields({ weightKg: 60 }, 'metric')
+check(partial.weightInput === '60', 'a partial defaults record keeps the field it has')
+check(partial.lcgInput === '52', 'and falls back per field on the one it has not')
+check(partial.kgInput === '280', 'including the KG')
+
+// The strings it emits are ones the form itself accepts, at every gate edge: a
+// launch may never boot with Calculate disabled.
 check(
-  INPUTS_STORAGE_KEY === 'kayak-analyzer.inputs.v1',
-  'the storage key is versioned',
-  INPUTS_STORAGE_KEY,
+  parseInputs(noDefaults).inputError === null,
+  'the fallback seed parses clean',
+  String(parseInputs(noDefaults).inputError),
 )
-
-const fresh = readStoredInputs(oneStore(null))
-check(fresh.weightInput === '75', 'no stored entry restores the default weight')
-check(fresh.lcgInput === '52', 'no stored entry restores the default LCG')
-check(fresh.kgInput === '280', 'no stored entry restores the default KG')
-check(fresh.heelDeg === 0, 'no stored entry restores heel off')
-check(fresh.showHeelInput === false, 'no stored entry leaves the toggle off')
-
-const known = readStoredInputs(oneStore({ weightKg: 62, lcgPercent: 48, kgMm: 300 }))
-check(known.weightInput === '62', 'a stored weight is restored')
-check(known.lcgInput === '48', 'a stored LCG is restored')
-check(known.kgInput === '300', 'a stored KG is restored')
-check(known.showHeelInput === false, 'a restored form keeps the heel toggle off')
-
-console.log('\n=== 5b. readStoredInputs — nothing untrustworthy may stop the boot ===')
-// The Task 7 bug, pinned here: a stored KG of 0 must fall back, never disable
-// the form.
-const zeroKg = readStoredInputs(oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 0 }))
-check(zeroKg.kgInput === '280', 'a stored kgMm 0 falls back to the default', zeroKg.kgInput)
-check(zeroKg.weightInput === '75', 'the other fields survive that fallback')
-check(kgUsable(0) === false, 'and the form itself rejects kgMm 0 — the two gates now agree')
-
-const outOfRange = readStoredInputs(oneStore({ weightKg: 500, lcgPercent: -3, kgMm: 2500 }))
-check(outOfRange.weightInput === '75', 'a stored weight out of range falls back')
-check(outOfRange.lcgInput === '52', 'a stored LCG out of range falls back')
-check(outOfRange.kgInput === '280', 'a stored KG out of range falls back')
-
-const wrongTypes = readStoredInputs(oneStore({ weightKg: '75', lcgPercent: null, kgMm: [1] }))
-check(wrongTypes.weightInput === '75', 'a string where a number belongs falls back')
-check(wrongTypes.lcgInput === '52', 'a null where a number belongs falls back')
-check(wrongTypes.kgInput === '280', 'an array where a number belongs falls back')
-
-const malformed = readStoredInputs(storage({ [INPUTS_STORAGE_KEY]: '{not json' }))
-check(malformed.weightInput === '75', 'malformed JSON falls back entirely')
-check(malformed.heelDeg === 0, 'malformed JSON restores heel off')
-
-const primitive = readStoredInputs(storage({ [INPUTS_STORAGE_KEY]: '42' }))
-check(primitive.weightInput === '75', 'a JSON primitive (not an object) falls back entirely')
-
-// A JSON number that parses to Infinity: `1e999` is legal JSON, so without the
-// `Number.isFinite` guard on the restore a stored payload could put Infinity in
-// the weight field and hand the solver a NaN kayak.
-const infinite = readStoredInputs(
-  storage({ [INPUTS_STORAGE_KEY]: '{"weightKg":1e999,"lcgPercent":52,"kgMm":280}' }),
+const edgeSeed = defaultInputFields(
+  { weightKg: WEIGHT_MIN, lcgPctLwl: LCG_MIN, kgMm: KG_MAX },
+  'metric',
 )
 check(
-  infinite.weightInput === '75',
-  'a stored Infinity falls back to the default',
-  infinite.weightInput,
+  parseInputs(edgeSeed).inputError === null,
+  'a default sitting on every gate edge still parses clean',
+  String(parseInputs(edgeSeed).inputError),
 )
 
-// Containers that survive `typeof === 'object'` but are not a stored form.
-const arrayStore = readStoredInputs(oneStore('[]'))
-check(arrayStore.weightInput === '75', 'a JSON array is not a stored form', arrayStore.weightInput)
-const booleanStore = readStoredInputs(oneStore('true'))
+// The same edge IN IMPERIAL, which is where a naive speller breaks: 1000 mm is
+// 39.3701 in, whose one-decimal spelling "39.4" re-parses to 1000.76 mm — over
+// the closed upper bound — so a seed that rounded and trusted it would open the
+// field on a number the form refuses, with Calculate disabled and no indication
+// why. The guard steps one display increment inward instead.
+const imperialEdge = defaultInputFields(
+  { weightKg: WEIGHT_MAX, lcgPctLwl: LCG_MAX, kgMm: KG_MAX },
+  'imperial',
+)
+const edgeImperialParsed = parseInputs(imperialEdge, 'imperial')
 check(
-  booleanStore.weightInput === '75',
-  'a JSON boolean is not a stored form',
-  booleanStore.weightInput,
+  edgeImperialParsed.inputError === null,
+  'a default on every gate edge parses clean in imperial too',
+  String(edgeImperialParsed.inputError),
+)
+check(
+  edgeImperialParsed.kgMm !== null && edgeImperialParsed.kgMm <= KG_MAX,
+  'and its KG lands at or under the ceiling, not above it',
+  String(edgeImperialParsed.kgMm),
+)
+check(
+  imperialEdge.kgInput === '39.3',
+  'the imperial KG steps DOWN one display increment from the rounded "39.4"',
+  imperialEdge.kgInput,
 )
 
-const disabled = captureRead(storageThrows)
-check(!disabled.threw, 'a reader that throws does not escape the restore')
-check(disabled.fields?.weightInput === '75', 'a throwing reader restores the defaults')
-check(disabled.fields?.heelDeg === 0, 'a throwing reader leaves the heel off')
-
-// --- 6. heel: the toggle follows the APPLIED heel, not the slider ----------
-
-console.log('\n=== 6. heel — the toggle follows the applied heel ===')
-const heelOn = readStoredInputs(oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: 20 }))
-check(heelOn.heelDeg === 20, 'a stored heel is restored')
-check(heelOn.showHeelInput === true, 'a stored non-zero heel restores the toggle ON')
-
-const heelOff = readStoredInputs(oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: 0 }))
-check(heelOff.heelDeg === 0, 'a stored 0 heel restores as 0')
-check(heelOff.showHeelInput === false, 'a stored 0 heel restores the toggle OFF')
-
-const heelNegative = readStoredInputs(
-  oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: -20 }),
+// The floor crosses the same way: a KG of 0.5 mm is a usable metric default but
+// SPELLS "0" in inches, and "0" is not merely out of range — a KG at the keel
+// is refused outright. The seed must open on a number the gate accepts.
+const nearFloor = defaultInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 0.5 }, 'imperial')
+check(
+  parseInputs(nearFloor, 'imperial').inputError === null,
+  'a default that rounds to "0" in inches still parses clean',
+  String(parseInputs(nearFloor, 'imperial').inputError),
 )
-check(heelNegative.heelDeg === -20, 'a stored negative heel is restored, sign intact')
+check(
+  nearFloor.kgInput === '0.1',
+  'it steps UP to the first enterable inch value',
+  nearFloor.kgInput,
+)
+check(
+  defaultInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 0.5 }, 'metric').kgInput === '0.5',
+  'and in metric the intended spelling is kept — no stepping at all',
+)
+
+// A non-finite default degrades per field on the frozen spec's own fallbacks
+// rather than seeding "NaN" (which `toNumber` refuses, booting the app dead on
+// a value nobody typed). The settings bag validates its stored defaults with
+// these same predicates, so this is the belt behind the belt.
+const hostile = defaultInputFields(
+  { weightKg: Number.NaN, lcgPctLwl: Number.POSITIVE_INFINITY, kgMm: Number.NaN },
+  'metric',
+)
+check(hostile.weightInput === '75', 'a NaN weight falls back to 75 kg', hostile.weightInput)
+check(hostile.lcgInput === '52', 'an infinite LCG falls back to 52 %', hostile.lcgInput)
+check(hostile.kgInput === '280', 'a NaN KG falls back to 280 mm', hostile.kgInput)
+check(
+  parseInputs(hostile).inputError === null,
+  'and the degraded seed still boots a usable form',
+  String(parseInputs(hostile).inputError),
+)
+
+// LCG keeps its EXACT spelling. It is the one condition `compare.ts` compares
+// without a tolerance (`sameSlotInputs`, `conditionsDiffer`), so the shared
+// speller's one-decimal readout rounding must not touch it: a rounded "52.3"
+// over a saved 52.25 would solve at 52.3 and read as CHANGED conditions against
+// its own record. Pinned on a two-decimal default in both unit systems —
+// a percentage has no unit to convert, so the string is either system's.
+const twoDecimal = { weightKg: 75, lcgPctLwl: 52.25, kgMm: 280 }
+check(
+  defaultInputFields(twoDecimal, 'metric').lcgInput === '52.25',
+  'a two-decimal LCG keeps its exact spelling in metric',
+  defaultInputFields(twoDecimal, 'metric').lcgInput,
+)
+check(
+  defaultInputFields(twoDecimal, 'imperial').lcgInput === '52.25',
+  'and in imperial, where a percentage converts by the identity',
+  defaultInputFields(twoDecimal, 'imperial').lcgInput,
+)
+check(
+  parseInputs(defaultInputFields(twoDecimal, 'metric'), 'metric').lcgPercent === 52.25,
+  'so a seeded LCG re-parses to the exact value, not the display digit',
+  String(parseInputs(defaultInputFields(twoDecimal, 'metric'), 'metric').lcgPercent),
+)
+
+// The speller's bounded walk covers a few DISPLAY steps, nowhere near the
+// thousands of mm between an out-of-band value and the band, so exhausting it
+// returns the value's own natural spelling: untested, but parseable and honest.
+// Pinned in imperial, where the step is 2.54 mm: a KG of 5000 mm spells "196.9",
+// reads back as 5000.06 mm and the form's range error sits beneath it — the
+// opposite of the silent dead boot the empty-string/NaN paths would give. The
+// settings bag validates its defaults with the same predicate, so this is the
+// belt behind the belt.
+const overBand = seedInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 5000 }, 'imperial')
+check(overBand.kgInput === '196.9', 'an out-of-band KG spells its own number', overBand.kgInput)
+check(
+  toNumber(overBand.kgInput) !== null,
+  'which the field can still read back',
+  String(toNumber(overBand.kgInput)),
+)
+check(
+  parseInputs(overBand, 'imperial').inputError !== null,
+  'and the form reports the range error instead of booting silently dead',
+  String(parseInputs(overBand, 'imperial').inputError),
+)
+
+// The speller the three seed surfaces share, driven directly: the Settings
+// page's default fields and a Compare slot's conditions are the same numbers
+// the home tab seeds from, so they must spell identically — including a slot
+// object, which carries heel and water members the speller simply does not read.
+const direct = seedInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 280 })
+check(direct.weightInput === seeded.weightInput, 'seedInputFields spells the home seed identically')
+check(direct.kgInput === seeded.kgInput, 'KG included', direct.kgInput)
+const slotShaped: SlotInputs = {
+  weightKg: WEIGHT_MAX,
+  lcgPctLwl: 48.5,
+  kgMm: KG_MAX,
+  heelDeg: 10,
+  water: 'salt',
+}
+const slotSpelled = seedInputFields(slotShaped, 'imperial')
+check(
+  slotSpelled.weightInput === '440.9' &&
+    slotSpelled.lcgInput === '48.5' &&
+    slotSpelled.kgInput === '39.3',
+  'a slot on every gate edge spells usable strings in imperial',
+  `${slotSpelled.weightInput}/${slotSpelled.lcgInput}/${slotSpelled.kgInput}`,
+)
+check(
+  parseInputs(slotSpelled, 'imperial').inputError === null,
+  'so an empty slot seeded on a band edge opens valid',
+  String(parseInputs(slotSpelled, 'imperial').inputError),
+)
+
+// --- 6. heel: no launch inherits a heel ------------------------------------
+
+console.log('\n=== 6. heel — every launch starts upright ===')
+// Heel is an APPLIED condition, not a default one. It used to be restored from
+// storage, which resurrected a heel from a session nobody asked for; now every
+// launch starts at 0 with the toggle off whatever the last session did.
+check(defaultInputFields({}, 'metric').heelDeg === 0, 'a launch starts at 0 heel')
+check(defaultInputFields({}, 'metric').showHeelInput === false, 'with the fixed-heel toggle off')
+check(
+  defaultInputFields({ weightKg: 85, lcgPctLwl: 48.5, kgMm: 300 }, 'metric').showHeelInput ===
+    false,
+  'and custom defaults do not bring a heel with them',
+)
 // Real symmetry, not "|HEEL_MIN| happens to sit inside the band": the band is
 // symmetric about 0 only if HEEL_MIN === -HEEL_MAX.
 check(HEEL_MIN === -HEEL_MAX, 'the heel bounds are symmetric about 0', `${HEEL_MIN}..${HEEL_MAX}`)
 
-const heelBeyond = readStoredInputs(
-  oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: 45 }),
-)
-check(
-  heelBeyond.heelDeg === 0,
-  'a heel past the slider range falls back to 0',
-  String(heelBeyond.heelDeg),
-)
-check(heelBeyond.showHeelInput === false, 'that fallback also leaves the toggle off')
+// --- 7. scaleNotice: the wording, and what it refuses to claim -------------
 
-const heelAtMax = readStoredInputs(
-  oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: HEEL_MAX }),
-)
-check(heelAtMax.heelDeg === HEEL_MAX, `${HEEL_MAX}° is the closed upper bound`)
-const heelAtMin = readStoredInputs(
-  oneStore({ weightKg: 75, lcgPercent: 52, kgMm: 280, heelDeg: HEEL_MIN }),
-)
-check(heelAtMin.heelDeg === HEEL_MIN, `${HEEL_MIN}° is the closed lower bound`)
-
-// --- 7. encodeStoredInputs: what the app writes, and when it writes nothing -
-
-console.log('\n=== 7. encodeStoredInputs — the applied heel, or nothing at all ===')
-const toggleOff = payload(75, 52, 280, 25, false)
-check(
-  record(toggleOff).heelDeg === 0,
-  'the APPLIED heel is stored — a toggle-off slider of 25° stores 0',
-  String(toggleOff),
-)
-const toggleOn = payload(75, 52, 280, -20, true)
-check(record(toggleOn).heelDeg === -20, 'a toggle-on slider stores its value', String(toggleOn))
-
-const whole = record(toggleOff)
-check(
-  Object.keys(whole).join(',') === 'weightKg,lcgPercent,kgMm,heelDeg',
-  'the record keeps its key order, not just its key count',
-  Object.keys(whole).join(','),
-)
-check(Object.keys(whole).length === 4, 'exactly four keys are written')
-check(
-  whole.weightKg === 75 && whole.lcgPercent === 52 && whole.kgMm === 280,
-  'the written record carries the three numbers',
-)
-check(payload(null, 52, 280, 0, false) === null, 'an incomplete weight writes nothing at all')
-check(payload(75, null, 280, 0, false) === null, 'an incomplete LCG writes nothing at all')
-check(payload(75, 52, null, 0, false) === null, 'an incomplete KG writes nothing at all')
-
-// --- 8. the round trip: what is written is what comes back ----------------
-
-console.log('\n=== 8. round trip — write, read back, same numbers ===')
-const written = payload(88, 41, 310, 15, true)
-const back = readStoredInputs(oneStore(String(written)))
-check(back.weightInput === '88', 'the weight survives the round trip', back.weightInput)
-check(back.lcgInput === '41', 'the LCG survives the round trip', back.lcgInput)
-check(back.kgInput === '310', 'the KG survives the round trip', back.kgInput)
-check(back.heelDeg === 15, 'the heel survives the round trip', String(back.heelDeg))
-check(back.showHeelInput === true, 'the toggle state survives the round trip')
-
-// The interesting case: stored as 0, restored with the toggle OFF.
-const zeroWritten = payload(75, 52, 280, 12, false)
-const zeroBack = readStoredInputs(oneStore(String(zeroWritten)))
-check(zeroBack.heelDeg === 0, 'a stored 0 heel round-trips as 0', String(zeroBack.heelDeg))
-check(
-  zeroBack.showHeelInput === false,
-  'and does not resurrect the toggle on the next boot',
-  String(zeroBack.showHeelInput),
-)
-
-// The one place "the toggle was on" and "the applied heel" diverge: a toggle
-// left ON with the slider at 0 still writes a record, and its 0 comes back with
-// the toggle OFF — a stored 0 is never resurrected as a live heel input.
-const zeroToggleOn = payload(75, 52, 280, 0, true)
-check(zeroToggleOn !== null, 'a toggle-on 0 heel still writes a record', String(zeroToggleOn))
-const zeroToggleBack = readStoredInputs(oneStore(String(zeroToggleOn)))
-check(
-  zeroToggleBack.heelDeg === 0,
-  'that 0 heel survives the round trip',
-  String(zeroToggleBack.heelDeg),
-)
-check(
-  zeroToggleBack.showHeelInput === false,
-  'and comes back with the toggle off',
-  String(zeroToggleBack.showHeelInput),
-)
-
-// --- 9. scaleNotice: the wording, and what it refuses to claim -------------
-
-console.log('\n=== 9. scaleNotice — the scale banners ===')
+console.log('\n=== 7. scaleNotice — the scale banners ===')
 const metres: ScaleAdvice = { kind: 'metres', factor: 1000 }
 const smallAdvice: ScaleAdvice = { kind: 'small' }
 const largeAdvice: ScaleAdvice = { kind: 'large' }
@@ -498,9 +484,9 @@ check(largeNotice.includes('larger than 10 m'), 'the large notice states the ban
 // consequence above — the metres notice starts 'Largest axis 2.34', and every
 // other band reports the extent at one digit.
 
-// --- 10. the shared gates: form and restore cannot drift apart again -------
+// --- 8. the shared gates: form and defaults cannot drift apart again --------
 
-console.log('\n=== 10. the shared range predicates ===')
+console.log('\n=== 8. the shared range predicates ===')
 // The frozen bands as literals. Every other bound assertion in this suite is
 // written against the same constants the implementation imports, so without
 // this one the band could move (20 → 25 kg, 1000 → 1200 mm) and all of them
@@ -541,41 +527,34 @@ check(
   'heelUsable is the slider range, closed at both ends',
 )
 
-// The exact defect that cost Task 7 a review pass, stated as one check: the
-// value the FORM rejects is the value the RESTORE rejects, for every field.
+// The exact defect that cost Task 7 a review pass, restated for today's shape:
+// the value the FORM rejects is the value a defaults record may not offer,
+// because the settings bag judges its stored values with these very predicates
+// before they reach `defaultInputFields`. The bag's half of that gate is
+// asserted in `verify-settings.ts`; the form's half stands here alone.
 const badForm = parseInputs({ weightInput: '0', lcgInput: '-1', kgInput: '0' })
-const badRestore = readStoredInputs(
-  storage({ [INPUTS_STORAGE_KEY]: '{"weightKg":0,"lcgPercent":-1,"kgMm":0}' }),
+check(badForm.weightKg === null, '0 kg is rejected by the form gate')
+check(badForm.lcgPercent === null, '-1 % is rejected by the form gate')
+check(badForm.kgMm === null, '0 mm KG is rejected by the form gate')
+
+// And what a launch does hand the form from a clean set of defaults is a set of
+// strings the form accepts, back to the same numbers: the sharing is what keeps
+// every launch bootable.
+const cleaned = parseInputs(
+  defaultInputFields({ weightKg: 75, lcgPctLwl: 52, kgMm: 280 }, 'metric'),
 )
 check(
-  badForm.weightKg === null && badRestore.weightInput !== '0',
-  '0 kg is rejected by both gates',
-  badRestore.weightInput,
-)
-check(
-  badForm.lcgPercent === null && badRestore.lcgInput !== '-1',
-  '-1 % is rejected by both gates',
-  badRestore.lcgInput,
-)
-check(
-  badForm.kgMm === null && badRestore.kgInput !== '0',
-  '0 mm KG is rejected by both gates',
-  badRestore.kgInput,
+  cleaned.inputError === null &&
+    cleaned.weightKg === 75 &&
+    cleaned.lcgPercent === 52 &&
+    cleaned.kgMm === 280,
+  'the launch seed parses back to the same numbers',
+  `${cleaned.weightKg}/${cleaned.lcgPercent}/${cleaned.kgMm}`,
 )
 
-const storable = parseInputs({ weightInput: '75', lcgInput: '52', kgInput: '280' })
-const validWrite = payload(storable.weightKg, storable.lcgPercent, storable.kgMm, 0, false)
-check(validWrite !== null, 'a valid parsed form has something to persist', String(validWrite))
-const validBack = readStoredInputs(oneStore(String(validWrite)))
-check(
-  validBack.weightInput === '75' && validBack.lcgInput === '52' && validBack.kgInput === '280',
-  'and it comes back identical',
-  `${validBack.weightInput}/${validBack.lcgInput}/${validBack.kgInput}`,
-)
+// --- 9. parseInputs in imperial: one gate, a different spelling -------------
 
-// --- 11. parseInputs in imperial: one gate, a different spelling ------------
-
-console.log('\n=== 11. parseInputs in imperial — the parse edge ===')
+console.log('\n=== 9. parseInputs in imperial — the parse edge ===')
 // Verified numbers, re-derived from the named factors so this suite and the
 // constants cannot drift apart: 1 lb is 0.45359237 kg and 1 in is 25.4 mm.
 const imperialForm = parseInputs({ weightInput: '165', lcgInput: '52', kgInput: '11' }, 'imperial')
@@ -647,9 +626,9 @@ check(
   'and 40 mm is a usable metric KG, which the imperial band would not be',
 )
 
-// --- 12. respellInputFields: the only place a typed value changes unit ------
+// --- 10. respellInputFields: the only place a typed value changes unit ------
 
-console.log('\n=== 12. respellInputFields — one field at a time, or not at all ===')
+console.log('\n=== 10. respellInputFields — one field at a time, or not at all ===')
 const metricForm: NumericInputs = { weightInput: '75', lcgInput: '52', kgInput: '280' }
 check(
   respellInputFields(metricForm, 'metric', 'metric') === metricForm,
@@ -733,13 +712,60 @@ check(
     .kgInput === '2000',
   'nor is a 2000 mm KG',
 )
+// The grouped spelling, pinned: 39.37 in is 999.998 mm, which ROUNDS to 1000 at
+// the display digit — so a re-spell that kept `fmt`'s grouping would put "1,000"
+// in a field `toNumber` cannot read, and the form would report "KG: enter a
+// number" over a perfectly valid condition. Calculate disabled by a units
+// switch, with the number on screen looking perfectly normal.
+const roundUpToBand = respellInputFields(
+  { weightInput: '75', lcgInput: '52', kgInput: '39.37' },
+  'imperial',
+  'metric',
+)
+check(
+  roundUpToBand.kgInput === '1000',
+  'the re-spelled KG at the band top has no comma',
+  roundUpToBand.kgInput,
+)
+check(
+  parseInputs(roundUpToBand).kgMm === 1000,
+  'and it still parses to the closed upper bound',
+  String(parseInputs(roundUpToBand).kgMm),
+)
 
-// --- 13. a units switch is not a condition change (Task 7's rule) -----------
+// The mirror image, and the one that bites a launch: a metric KG of exactly
+// 1000 mm re-spelled into inches is 39.3701, which rounds to "39.4" and
+// re-parses to 1000.76 mm — over the ceiling. A re-spell that trusted the
+// rounding would disable Calculate on a units switch, over a value that was
+// perfectly valid one click earlier. So the re-spell steps inward too.
+const edgeToImperial = respellInputFields(
+  { weightInput: '75', lcgInput: '52', kgInput: '1000' },
+  'metric',
+  'imperial',
+)
+check(
+  edgeToImperial.kgInput === '39.3',
+  'a 1000 mm KG re-spells one display increment below the rounded "39.4"',
+  edgeToImperial.kgInput,
+)
+const edgeToImperialParsed = parseInputs(edgeToImperial, 'imperial')
+check(
+  edgeToImperialParsed.inputError === null && edgeToImperialParsed.kgMm !== null,
+  'and the re-spelled field is still a valid KG',
+  `${edgeToImperialParsed.kgMm} ${edgeToImperialParsed.kgError}`,
+)
+check(
+  edgeToImperialParsed.kgMm !== null && Math.abs(edgeToImperialParsed.kgMm - 1000) < MM_PER_INCH,
+  'the drift is one display step, never a compounding error',
+  String(edgeToImperialParsed.kgMm),
+)
 
-console.log('\n=== 13. a units switch re-spells the strings, never the conditions ===')
-const storedPayload = payload(75, 52, 280, 0, false)
-const metricFields = readStoredInputs(oneStore(storedPayload), {}, 'metric')
-const imperialFields = readStoredInputs(oneStore(storedPayload), {}, 'imperial')
+// --- 11. a units switch is not a condition change (Task 7's rule) -----------
+
+console.log('\n=== 11. a units switch re-spells the strings, never the conditions ===')
+const defaults = { weightKg: 75, lcgPctLwl: 52, kgMm: 280 }
+const metricFields = defaultInputFields(defaults, 'metric')
+const imperialFields = defaultInputFields(defaults, 'imperial')
 check(
   metricFields.weightInput === '75',
   'one stored set reads "75" in a metric session',
@@ -788,10 +814,10 @@ check(
   Object.keys(live).join(','),
 )
 
-// --- 14. readStoredInputs and scaleNotice in imperial -----------------------
+// --- 12. defaultInputFields and scaleNotice in imperial ---------------------
 
-console.log('\n=== 14. readStoredInputs and scaleNotice in imperial ===')
-const imperialRestore = readStoredInputs(oneStore(storedPayload), {}, 'imperial')
+console.log('\n=== 12. defaultInputFields and scaleNotice in imperial ===')
+const imperialRestore = defaultInputFields(defaults, 'imperial')
 check(
   imperialRestore.weightInput === '165.3',
   'a stored 75 kg reads 165.3 lb',
@@ -806,19 +832,15 @@ check(
 )
 check(imperialRestore.showHeelInput === false, 'and the toggle state is untouched')
 
-const otherStored = readStoredInputs(
-  oneStore({ weightKg: 62, lcgPercent: 48, kgMm: 300 }),
-  {},
-  'imperial',
+const otherStored = defaultInputFields({ weightKg: 62, lcgPctLwl: 48, kgMm: 300 }, 'imperial')
+check(
+  otherStored.weightInput === '136.7',
+  'a 62 kg default reads 136.7 lb',
+  otherStored.weightInput,
 )
-check(otherStored.weightInput === '136.7', 'a stored 62 kg reads 136.7 lb', otherStored.weightInput)
-check(otherStored.kgInput === '11.8', 'a stored 300 mm reads 11.8 in', otherStored.kgInput)
+check(otherStored.kgInput === '11.8', 'a 300 mm default reads 11.8 in', otherStored.kgInput)
 
-const passedDefaults = readStoredInputs(
-  oneStore(null),
-  { weightKg: 60, lcgPctLwl: 45, kgMm: 250 },
-  'imperial',
-)
+const passedDefaults = defaultInputFields({ weightKg: 60, lcgPctLwl: 45, kgMm: 250 }, 'imperial')
 check(
   passedDefaults.weightInput === '132.3',
   'the passed-in defaults re-spell too',

@@ -1,12 +1,10 @@
 import type { ChangeEvent, ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fmt } from '../lib/format'
 import { isDesktop, pickModelsFolder } from '../lib/host'
 import type { WaterKind } from '../lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from '../lib/hydrostatics'
-import { type NumericInputs, parseInputs, respellInputFields } from '../lib/inputs'
+import { type NumericInputs, parseInputs, respellInputFields, seedInputFields } from '../lib/inputs'
 import type { AppSettings, UnitSystem } from '../lib/settings'
-import { lengthMmTo, massKgTo } from '../lib/units'
 import { useUnits } from './UnitsProvider'
 
 /**
@@ -140,12 +138,12 @@ export default function SettingsPanel({ settings, onChange }: SettingsPanelProps
 
   // The three default conditions as RAW STRINGS, seeded from the stored
   // kg/mm and spelled in the session's own unit — the same spelling
-  // `readStoredInputs` gives the home form, so the two pages open alike.
-  const [numeric, setNumeric] = useState<NumericInputs>(() => ({
-    weightInput: fmt(massKgTo(settings.defaults.weightKg, units), 1),
-    lcgInput: String(settings.defaults.lcgPctLwl),
-    kgInput: fmt(lengthMmTo(settings.defaults.kgMm, units), 1),
-  }))
+  // `defaultInputFields` gives the home form, so the two pages open alike, and
+  // the same checked one: a default on a band edge seeds a string the form
+  // accepts rather than one it reports as out of range.
+  const [numeric, setNumeric] = useState<NumericInputs>(() =>
+    seedInputFields(settings.defaults, units),
+  )
   // Re-spelled on a units change. An IDENTITY check, not a counter: React
   // StrictMode double-invokes mount effects, and a counter would re-spell
   // twice (the Task 2 M1 lesson).
@@ -280,8 +278,8 @@ export default function SettingsPanel({ settings, onChange }: SettingsPanelProps
             />
           </div>
           <p className="mt-3 text-[11px] leading-snug text-ink-3">
-            Starting values for a new session and each empty Compare slot — they do not change the
-            conditions now on screen.
+            Starting values for a new session and each empty Compare slot — every launch starts from
+            them, and editing them does not change the conditions now on screen.
           </p>
         </Group>
 
