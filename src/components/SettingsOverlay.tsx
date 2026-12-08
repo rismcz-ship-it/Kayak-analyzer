@@ -15,10 +15,16 @@ import SettingsPanel from './SettingsPanel'
  * The pane itself is UNTOUCHED: `SettingsPanel` is mounted as the window's
  * body, so every group, control and claim the page made reads exactly as it
  * did, and this file owns only the frame. That is why the component holds no
- * settings state of its own and writes nothing.
+ * settings state of its own and writes nothing. One consequence of leaving the
+ * pane alone is accepted rather than hidden: the pane opens with its own
+ * "Settings" line, so the word appears twice in this window - the frame's
+ * header and the pane's first line. Removing the pane's copy is a CONTENT
+ * change, which belongs to the delivery that owns the pane's copy, not here.
  *
- * Three rules are borrowed from `src/lib/settings-overlay.ts` rather than
- * inlined, so the decisions a browser would have to be open to observe are
+ * The rules the frame needs are borrowed from `src/lib/settings-overlay.ts`
+ * rather than inlined - `keyDismisses`, `nextTabTarget` and
+ * `outsideClickWantsClose` here, and `focusReturnIsUsable` in `App.tsx`'s
+ * close path - so the decisions a browser would have to be open to observe are
  * the ones `tests/verify-settings-overlay.ts` pins without a browser.
  *
  * The wrapper is NEVER conditionally rendered - it stays mounted and hides
@@ -28,8 +34,18 @@ import SettingsPanel from './SettingsPanel'
  * settings having reverted.
  */
 
-/** The window's focusable controls, read off the DOM once per keypress. */
-const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+/**
+ * The window's focusable controls, read off the DOM once per keypress.
+ *
+ * `:not([disabled])` is not decoration: a disabled control CANNOT take focus,
+ * so trapping on one dead-ends the wrap. The pane's Browse button is disabled
+ * outside the desktop shell, and with it in the stop list a Tab from the last
+ * field would compute that button, `preventDefault()` would already have fired
+ * and `focus()` would be a no-op - every further Tab repeating the same dead
+ * move, and the wrap at both ends never happening in a browser build at all.
+ */
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 interface SettingsOverlayProps {
   settings: AppSettings
@@ -79,6 +95,13 @@ export default function SettingsOverlay({
    * control WITH an id by that id, one without (the × button) by its position
    * in the list - a focusable that cannot be addressed would be unreachable
    * to the keyboard however the browser's own Tab order ranked it.
+   *
+   * A focus that is not one of the stops answers `null` rather than a synthetic
+   * `#-1` id, which is the seam's own unknown-current-id case, and it is a
+   * fallback rather than a rescue: this handler lives on the dialog node, so a
+   * keypress only reaches it while focus is inside the window. Nothing here can
+   * pull focus back from the page behind the backdrop - the backdrop is what
+   * stops it getting there.
    */
   const onWindowKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -92,7 +115,9 @@ export default function SettingsOverlay({
       const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
       const keys = stops.map((node, at) => node.id || `#${at}`)
       const active = document.activeElement
-      const from = active instanceof HTMLElement ? active.id || `#${stops.indexOf(active)}` : null
+      const activeAt = active instanceof HTMLElement ? stops.indexOf(active) : -1
+      const from =
+        active instanceof HTMLElement && activeAt >= 0 ? active.id || `#${activeAt}` : null
       const at = nextTabTarget(keys, from, e.shiftKey)
       const next = at === null ? -1 : keys.indexOf(at)
       if (next < 0) return
@@ -115,6 +140,7 @@ export default function SettingsOverlay({
 
       <div
         ref={dialogRef}
+        id="settings-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"

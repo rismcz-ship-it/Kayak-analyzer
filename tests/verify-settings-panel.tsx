@@ -48,6 +48,13 @@
 // re-solves-nothing claim above is asserted on the pane's buttons and the
 // window's own × button is pinned separately there.
 //
+// §7 says what it can and cannot prove. A static render carries attributes and
+// DOM order; the React WIRING - which node a handler sits on, that `onClose` is
+// reached from the × button, that `App.tsx` really restores focus to the gear -
+// is read off the component's SOURCE the way §5 of `verify-compare-display.ts`
+// reads its call sites. A label below therefore claims exactly as much as its
+// evidence: where the proof is only a string in a file, the label says so.
+//
 // Run: npm.cmd exec -- tsx tests/verify-settings-panel.tsx
 
 // A TYPE import, so it is erased at compile time: CompareView itself - which
@@ -465,10 +472,21 @@ check(
 
 // THE CLOSE BUTTON. A keyboard user must be able to leave, and the window's
 // first focusable is the way out - so it must sit BEFORE the panel's controls
-// in the window's DOM order, not after them.
+// in the window's DOM order, not after them. Every focusable the pane owns
+// carries an `id`, so "first" is measured against all of them rather than
+// against the one field that happens to be checked first. The frame's own two
+// ids are excluded by name: `settings-dialog` is the wrapper and
+// `settings-dialog-title` the heading, and neither is a Tab stop.
+const FRAME_IDS = ['settings-dialog', 'settings-dialog-title']
 const closeAt = openWindow.indexOf('aria-label="Close settings"')
-const firstFieldAt = openWindow.indexOf('id="settings-water"')
-check(closeAt > 0 && firstFieldAt > closeAt, "the × button is the window's first focusable")
+const paneStops = [...openWindow.matchAll(/id="(settings-[a-z-]+)"/g)]
+  .map((hit) => ({ id: hit[1], at: hit.index ?? 0 }))
+  .filter((stop) => FRAME_IDS.includes(stop.id) === false)
+check(
+  closeAt > 0 && paneStops.length > 0 && paneStops.every((stop) => stop.at > closeAt),
+  "the × button is the window's first focusable",
+  `${paneStops.length} pane controls, all after the × at ${closeAt}`,
+)
 
 // THE PANE IS THE BODY. The window is the SAME pane the page was: every group,
 // the seeded defaults and the desktop-only Browse all render inside it, so
@@ -481,7 +499,15 @@ check(
     openWindow.includes('value="75"') === true,
   "the window's fields seed exactly as the page's did",
 )
-check(openWindow.includes('>Browse</button>') === true, 'the window keeps its one Browse button')
+// Not a usable Browse: this render is not the desktop shell, so `isDesktop()`
+// is false and the pane ships the button DISABLED. That is the pane's own
+// browser behaviour, unchanged here - and the reason the window's Tab stop
+// list must skip disabled controls (asserted on the source below).
+check(
+  openWindow.includes('>Browse</button>') === true,
+  'the window keeps its one Browse button',
+  openWindow.includes('Browse</button disabled') ? 'rendered disabled outside the shell' : '',
+)
 
 // THE BACKDROP. A dimmed page behind the window, and a window centered over
 // it - without the centering the window would sit against an edge and stop
@@ -504,16 +530,21 @@ check(
 // their raw strings in this component's state: a conditional render would
 // throw away a half-typed weight every time the window closed, and re-seed it
 // from the bag on the way back in - which reads as the settings reverting.
+//
+// The `hidden` proof looks for the standalone ' hidden' class, NOT any
+// `class="...hidden..."`: the window's own node carries `overflow-hidden`, and
+// a pattern that matches that would pass a window that was never hidden at all.
 const closedWindow = renderWindow(bag(), false)
 check(
   closedWindow.includes('id="settings-weight"') === true &&
     closedWindow.includes('value="75"') === true,
   'a closed window keeps its fields mounted',
 )
+check(closedWindow.includes(' hidden') === true, 'and the closed window is hidden')
 check(
-  /class="[^"]*hidden"/.test(closedWindow),
-  'and the closed window is hidden',
-  closedWindow.slice(0, 120),
+  openWindow.includes(' hidden') === false,
+  'while the open window carries no hidden class',
+  openWindow.slice(0, 120),
 )
 check(
   closedWindow.includes('id="settings-weight"') === true &&
@@ -522,13 +553,32 @@ check(
 )
 
 // THE WIRING. A static render cannot show which node a handler is on, so the
-// three rules the window is built on are read off its source.
+// rules the window is built on are read off its source: `App.tsx` is read the
+// same way for the focus return, which lives there rather than in the frame.
 const overlaySource = new TextDecoder().decode(
   readFileSync(new URL('../src/components/SettingsOverlay.tsx', import.meta.url)),
 )
+const appSource = new TextDecoder().decode(readFileSync(new URL('../src/App.tsx', import.meta.url)))
+
+// WHICH NODE DISMISSES. The mousedown sits on the OUTER WRAPPER, not on the
+// backdrop div - the wrapper is what a click on the dimmed page and a click on
+// the window's own padding both land on. The proof is source ORDER: the handler
+// must appear before the backdrop node it is named after, and the backdrop
+// node must not carry one of its own.
 check(
   /onMouseDown=\{dismiss\}/.test(overlaySource) && /outsideClickWantsClose\(/.test(overlaySource),
-  'the backdrop node decides dismissal through the seam',
+  'the wrapper dismisses through the seam, not the backdrop div',
+  'onMouseDown={dismiss} + outsideClickWantsClose in the frame',
+)
+// ...and the backdrop div itself carries no handler of its own: the wrapper's
+// mousedown is what catches a click on the dimmed page.
+const backdropLine =
+  overlaySource.split('\n').find((line) => line.includes('bg-ink/60')) ?? 'no backdrop line'
+check(
+  overlaySource.indexOf('onMouseDown={dismiss}') < overlaySource.indexOf('bg-ink/60') &&
+    backdropLine.includes('onMouseDown') === false,
+  'the handler sits above the backdrop, which carries none',
+  backdropLine.trim(),
 )
 check(
   /onMouseDown=\{[^}]*stopPropagation\(\)/.test(overlaySource),
@@ -538,18 +588,83 @@ check(
   /keyDismisses\(e\.key\)/.test(overlaySource) && /nextTabTarget\(/.test(overlaySource),
   'the window traps Tab and closes on Escape through the same seam',
 )
+
+// THE × BUTTON. The frame's own way out without the keyboard trap: it must
+// call the same `onClose` the outside click and Escape call.
+check(
+  /aria-label="Close settings"[\s\S]{0,200}?onClick=\{onClose\}/.test(overlaySource),
+  'the × button closes through onClose',
+)
+
 check(
   overlaySource.includes('document.addEventListener') === false &&
     overlaySource.includes('window.addEventListener') === false,
   'no document-level listener is registered - nothing can outlive the overlay',
 )
-check(/\{open && \(/.test(overlaySource) === false, 'the window is never conditionally unmounted')
+// A conditional CLASS expression is legitimate (that is how the wrapper
+// hides); what must never exist is a conditional SUBTREE - `{open && <` or
+// `{open ? <`. The render above proves it at runtime: the closed window still
+// carries the whole dialog.
 check(
-  /useEffect\(/.test(overlaySource) &&
+  /\{open && \(?<\/?[A-Za-z]/.test(overlaySource) === false &&
+    /\{open \?\s*</.test(overlaySource) === false &&
+    closedWindow.includes('role="dialog"') === true &&
+    closedWindow.includes('aria-label="Close settings"') === true,
+  'the window is never conditionally unmounted - the class toggles, the nodes stay',
+)
+check(
+  /if \(!open\) return/.test(overlaySource) &&
     /\[open\]/.test(overlaySource) &&
-    /querySelector/.test(overlaySource) &&
+    /querySelector<HTMLElement>\(FOCUSABLE\)/.test(overlaySource) &&
     /\.focus\(\)/.test(overlaySource),
-  'opening moves focus into the window',
+  'opening focuses the window, guarded so it refocuses on every reopen',
+)
+
+// THE TAB TRAP'S STOP LIST. A disabled control cannot take focus, so trapping
+// on one dead-ends the wrap: `focus()` on the pane's Browse button (disabled
+// outside the desktop shell) is a no-op, and every further Tab would repeat
+// the same dead move - the wrap at both ends would never happen in a browser
+// build. The selector must therefore exclude disabled controls outright.
+// The selector is a single quoted string, so it is read from `const FOCUSABLE`
+// to the first quote after it - across the line break the formatter puts
+// between the `=` and the selector.
+const afterFocusable = overlaySource.slice(overlaySource.indexOf('const FOCUSABLE'))
+const openQuote = afterFocusable.indexOf("'")
+const closeQuote = afterFocusable.indexOf("'", openQuote + 1)
+const focusableDecl = afterFocusable.slice(0, closeQuote + 1)
+check(
+  /^const FOCUSABLE =\s*'[^']*button:not\(\[disabled\]\)[^']*input:not\(\[disabled\]\)/.test(
+    focusableDecl,
+  ),
+  "the trap's stop list skips controls that cannot take focus",
+  focusableDecl.replace(/\s+/g, ' '),
+)
+
+// FOCUS COMES BACK. `App.tsx` captures what opened the window and restores it
+// through the seam's rule, so the body that an engine leaves in `activeElement`
+// is never mistaken for a restored focus. Both halves are read: the OPEN site
+// captures and falls back to the gear by id, the CLOSE site restores through
+// the rule rather than calling `focus()` on whatever was stored.
+const openSettingsBlock = appSource.slice(
+  appSource.indexOf('const openSettings'),
+  appSource.indexOf('const closeSettings'),
+)
+const closeSettingsBlock = appSource.slice(appSource.indexOf('const closeSettings'))
+check(
+  /document\.activeElement/.test(openSettingsBlock) &&
+    /focusReturnIsUsable\(/.test(openSettingsBlock) &&
+    /getElementById\(SETTINGS_GEAR_ID\)/.test(openSettingsBlock),
+  'the open site captures what was focused, and falls back to the gear by id',
+)
+check(
+  /focusReturnIsUsable\(back, document\)/.test(closeSettingsBlock) &&
+    /back\.focus\(\)/.test(closeSettingsBlock) &&
+    /getElementById\(SETTINGS_GEAR_ID\)/.test(closeSettingsBlock),
+  'closing restores focus to what opened the window, through the seam rule',
+)
+check(
+  /import \{[^}]*focusReturnIsUsable[^}]*\} from '\.\/lib\/settings-overlay'/.test(appSource),
+  'App.tsx imports that rule from the seam rather than re-declaring it',
 )
 
 console.log(

@@ -23,14 +23,29 @@
 //     window, and its null cases are what keep a stale dialog reference from
 //     closing an already-closed one.
 //
-// The React wiring itself - which element is `dialog`, where the mousedown
-// handler sits, how focus returns to the gear - is DOM behaviour this file
-// cannot execute; the same contract `tests/verify-viewer-scene.ts` documents.
+//  4. FOCUS COMES BACK TO SOMETHING REAL. Closing restores focus to whatever
+//     opened the window, and the rule for WHICH saved element is worth
+//     restoring is not a detail of the caller: an engine that never moves focus
+//     to the button on mousedown (WebKit leaves `document.activeElement` on
+//     `<body>`) would otherwise "restore" focus to the body - satisfying both a
+//     null check and an in-document check while leaving the user's next Tab at
+//     the top of the document. So the body and the root element are named as
+//     unusable, as is a node with no `focus` method and one that has left the
+//     document.
+//
+// The React wiring itself - which element is `dialog` and where the mousedown
+// handler sits - is DOM behaviour this file cannot execute; the same contract
+// `tests/verify-viewer-scene.ts` documents.
 //
 // Run: npm.cmd exec -- tsx tests/verify-settings-overlay.ts
 
 import { readFileSync } from 'node:fs'
-import { keyDismisses, nextTabTarget, outsideClickWantsClose } from '../src/lib/settings-overlay.js'
+import {
+  focusReturnIsUsable,
+  keyDismisses,
+  nextTabTarget,
+  outsideClickWantsClose,
+} from '../src/lib/settings-overlay.js'
 
 let fails = 0
 let checks = 0
@@ -43,6 +58,8 @@ const check = (label: string, ok: boolean, detail: string) => {
 /** A node stand-in: knows whether another node is it, a child, or a stranger. */
 class FakeNode implements EventTarget {
   children: FakeNode[] = []
+  body: FakeNode | null = null
+  documentElement: FakeNode | null = null
   addEventListener() {}
   removeEventListener() {}
   dispatchEvent(): boolean {
@@ -51,6 +68,19 @@ class FakeNode implements EventTarget {
   contains(node: unknown): boolean {
     if (node === this) return true
     return this.children.some((child) => child.contains(node))
+  }
+  focus() {}
+}
+
+/** The other half of the stand-in: a node that cannot take focus at all. */
+class UnfocusableNode implements EventTarget {
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent(): boolean {
+    return true
+  }
+  contains(): boolean {
+    return true
   }
 }
 
@@ -218,12 +248,56 @@ class FakeNode implements EventTarget {
     'no react import in src/lib/settings-overlay.ts',
   )
   check(
-    'the seam declares all three exports',
+    'the seam declares all four exports',
     /export function keyDismisses\(/.test(source) &&
       /export function nextTabTarget\(/.test(source) &&
-      /export function outsideClickWantsClose\(/.test(source),
-    'keyDismisses, nextTabTarget, outsideClickWantsClose',
+      /export function outsideClickWantsClose\(/.test(source) &&
+      /export function focusReturnIsUsable\(/.test(source),
+    'keyDismisses, nextTabTarget, outsideClickWantsClose, focusReturnIsUsable',
   )
+}
+
+// --- 4. what a saved focus target is worth ----------------------------------
+
+{
+  const doc = new FakeNode()
+  const body = new FakeNode()
+  const html = new FakeNode()
+  const gear = new FakeNode()
+  const stranger = new FakeNode()
+  doc.body = body
+  doc.documentElement = html
+  doc.children.push(gear)
+  const fake = doc as unknown as Parameters<typeof focusReturnIsUsable>[1]
+  /** The rule takes the DOM's `Element`; the stand-ins only need to be nodes. */
+  const asElement = (node: FakeNode): Element => node as unknown as Element
+
+  check(
+    'the control that opened the window is a usable focus return',
+    focusReturnIsUsable(asElement(gear), fake) === true,
+    'a contained node with a focus method -> true',
+  )
+  check(
+    'the document body is not - an engine that never focused the button leaves it there',
+    focusReturnIsUsable(asElement(body), fake) === false,
+    'body -> false',
+  )
+  check(
+    'nor is the root element',
+    focusReturnIsUsable(asElement(html), fake) === false,
+    'documentElement -> false',
+  )
+  check(
+    'nor is a node that has left the document',
+    focusReturnIsUsable(asElement(stranger), fake) === false,
+    'a stranger the document no longer contains -> false',
+  )
+  check(
+    'a node that cannot take focus is not either',
+    focusReturnIsUsable(new UnfocusableNode() as unknown as Element, fake) === false,
+    'no focus method -> false',
+  )
+  check('nothing saved is not', focusReturnIsUsable(null, fake) === false, 'null -> false')
 }
 
 console.log(`\n${checks} checks, ${fails} failed`)

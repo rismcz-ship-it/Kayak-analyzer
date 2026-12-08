@@ -8,8 +8,10 @@ import type { AppSettings, UnitSystem } from '../lib/settings'
 import { useUnits } from './UnitsProvider'
 
 /**
- * The Settings page: the four preferences the other two tabs read, and
- * nothing else.
+ * The settings PANE: the four preferences the other two tabs read, and
+ * nothing else. It used to be a page of its own; it is the body of the
+ * settings window `SettingsOverlay.tsx` draws over the page now, so nothing
+ * here knows about the frame.
  *
  * What this page is NOT: it is not a second place to solve anything. Every
  * control writes straight into the settings bag its parent owns (which writes

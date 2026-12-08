@@ -1,13 +1,13 @@
 /**
- * The settings overlay's dismissal rules, kept out of the component that
- * wires them.
+ * The settings overlay's dismissal and focus rules, kept out of the component
+ * that wires them.
  *
  * Settings is a window OVER the page, not a page of its own: a centered
  * dialog on a dimmed backdrop, left by an outside click, the Escape key or
- * its own × button. Three of those decisions are pure arithmetic over values
- * the caller reads off the DOM, and each one is a place where a plausible
- * one-liner quietly misbehaves - so they live here, unit-testable without a
- * browser, and `SettingsOverlay.tsx` only calls them.
+ * its own × button. Those decisions are pure arithmetic over values the caller
+ * reads off the DOM, and each one is a place where a plausible one-liner
+ * quietly misbehaves - so they live here, unit-testable without a browser, and
+ * `SettingsOverlay.tsx` only calls them.
  *
  *  - `keyDismisses` exists so the window's ONE keyboard exit is named once.
  *    Closing on Enter or Tab would strand a keyboard user: Enter does nothing
@@ -19,6 +19,11 @@
  *  - `outsideClickWantsClose` is what separates INSIDE from OUTSIDE, with a
  *    null dialog and a null target both answering "no" - a stale reference
  *    must not close an already-closed window.
+ *  - `focusReturnIsUsable` decides which saved element is worth restoring
+ *    focus to on close. `<body>` is the case that earns the rule: an engine
+ *    that does not focus a `<button>` on mousedown leaves `activeElement`
+ *    there, and a null-and-in-document guard passes it straight through, so
+ *    the "focus returns to the gear" claim would be met by focusing nothing.
  */
 
 /** Only Escape closes the window. Tab and Enter stay inside it. */
@@ -65,4 +70,36 @@ export function outsideClickWantsClose(
 ): boolean {
   if (dialog === null || target === null) return false
   return !dialog.contains(target)
+}
+
+/** The one property a saved focus target must have to be focusable again. */
+export interface FocusableNode {
+  focus(): void
+}
+
+/**
+ * The two document nodes the outside-click rule needs by reference. Declared
+ * the same way `ContainsTarget` is - a shape, not a `Document`, so a real
+ * `document` satisfies it structurally and a test can hand in a stand-in.
+ */
+export interface DocumentNodes {
+  body: Element | null
+  documentElement: Element | null
+  contains(node: unknown): boolean
+}
+
+/**
+ * True when `saved` is a node the window can hand the keyboard back to: it
+ * exists, it can take focus, it is still in the document, and it is not
+ * `<body>` or `<html>` - the two "focus" states that mean nobody is focused.
+ * A type predicate, so the caller's `focus()` call needs no second guard.
+ */
+export function focusReturnIsUsable(
+  saved: Element | null,
+  doc: DocumentNodes,
+): saved is Element & FocusableNode {
+  if (saved === null) return false
+  if (saved === doc.body || saved === doc.documentElement) return false
+  if (typeof (saved as Partial<FocusableNode>).focus !== 'function') return false
+  return doc.contains(saved)
 }

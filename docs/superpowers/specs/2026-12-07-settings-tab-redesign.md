@@ -31,19 +31,25 @@ two claims about current code that were wrong (m1, m8), four overstatements of s
 and shipped). Richard's call: Settings is no longer a rail destination — it is a centered
 560-px dialog on a dimmed backdrop over whichever tab is on screen, dismissed by an
 outside click, Escape or its own × button. The frame shipped alone: `SettingsPanel.tsx` is
-mounted as the window's body **unchanged** (content, copy, controls and every assertion
-that applies to the page's own markup), and the audit and the seven fixes stand. Only
-three things in this report are re-spelled by the frame, and the next delivery must read
-them as spelled here rather than as written above:
+mounted as the window's body **unchanged in content, copy and controls** (the only
+edit since is its file-header comment, which now names it the pane; the follow-up
+fixes below touch comments and class names, never a control), and the audit and the
+seven fixes stand. Only three things in this report are re-spelled by the frame, and
+the next delivery must read them as spelled here rather than as written above:
 
-- **§3 B's `<h1>Settings</h1>` page title becomes the dialog's title.** What shipped is
-  `<h2 id="settings-dialog-title">Settings</h2>` with `aria-labelledby` on the
-  `role="dialog"` node — the heading a screen reader announces when the window opens. No
-  `<h1>` appears on the page behind it: the window is a modal over a page whose own title
-  belongs to Analyze or Compare, and a `<h1>` inside a modal would compete with it. §6's
-  "group titles render as `h2` and the page title as `h1`" therefore becomes **group
-  titles `h2`, window title `h2` labelled by the dialog's `aria-labelledby`** — one
+- **§3 B's page title became the window's HEADER, not its only copy.** The frame
+  adds `<h2 id="settings-dialog-title">Settings</h2>` with `aria-labelledby`
+  on the `role="dialog"` node, so the name a screen reader announces when the
+  window opens is now fixed. No `<h1>` appears on the page behind it: the window
+  is a modal over a page whose own title belongs to Analyze or Compare, and an
+  `<h1>` inside a modal would compete with it. §6's "group titles render as `h2`
+  and the page title as `h1`" therefore becomes **group titles `h2`, window title
+  `h2` labelled by the dialog's `aria-labelledby`** — one
   heading level per card is unchanged, the top level moves from the page to the dialog.
+  The pane's own `<p>Settings</p>` first line is NOT removed by this delivery: the frame
+  ships with the word appearing twice, and dropping the pane's copy is a CONTENT change
+  that belongs to the delivery which owns the pane's copy (§3's seven fixes), not here.
+  Removing it is therefore recorded there as an additional item.
 - **§2 B's "one flat, grouped page" conclusion survives unchanged.** It is a conclusion
   about the CONTENT — seven controls in four groups, no sidebar, no subscreen, no search
   — and every word of it still holds inside a centered window whose only new commitments
@@ -53,17 +59,23 @@ them as spelled here rather than as written above:
   line's transition, the segmented controls, the Restore round trip and the desktop-only
   row, the browser check must also drive the WINDOW: an outside click closes it, Escape
   closes it, the × closes it, focus enters it on open and returns to the gear on close,
-  and Tab cycles inside it rather than walking into the page behind the backdrop. All
-  five are pure rules in `src/lib/settings-overlay.ts` pinned without a browser by
-  `tests/verify-settings-overlay.ts`, and the frame's own wiring is asserted statically
-  by §7 of `tests/verify-settings-panel.tsx` — what neither suite can see is the real
-  event, which is why it stays on this list.
+  and Tab cycles inside it rather than walking into the page behind the backdrop.
+  THREE of the five are pure rules in `src/lib/settings-overlay.ts` - the outside click,
+  Escape and the Tab wrap - pinned without a browser by
+  `tests/verify-settings-overlay.ts`. The other two are WIRING: focus entering the window
+  is the frame's `useEffect`, and the return to the gear is `App.tsx`'s close path, now
+  guarded by the seam's fourth rule `focusReturnIsUsable`. Both are asserted on the
+  component's and the caller's SOURCE by §7 of `tests/verify-settings-panel.tsx` - a
+  static render and a source read, not a browser event. That is why this list keeps its
+  entry: what no suite can see here is the real keypress, click and focus move.
 - **§7 item 5 (the browser models row) is unchanged.** The overlay is not a browser/desktop
   distinction and changes nothing about how a browser build should treat that row.
 
 §5's phasing is untouched: the frame and the seven fixes were deliberately separate
 deliveries, and the five §7 calls still gate A–G exactly as before. Every `:NNN` line
-reference in §1–§4 and §8 still resolves: `SettingsPanel.tsx` was not edited.
+reference in §1–§4 and §8 still resolves: the only `SettingsPanel.tsx` edit after the
+frame shipped was its header comment, which adds no code lines between the controls and
+the cited line numbers.
 
 ---
 

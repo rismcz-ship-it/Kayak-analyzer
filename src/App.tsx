@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import AnalyzeStage from './components/AnalyzeStage'
 import CompareView from './components/CompareView'
 import ConditionsPanel from './components/ConditionsPanel'
-import Rail, { type TabKey } from './components/Rail'
+import Rail, { SETTINGS_GEAR_ID, type TabKey } from './components/Rail'
 import ResultsPanel from './components/ResultsPanel'
 import SettingsOverlay from './components/SettingsOverlay'
 import { UnitsProvider } from './components/UnitsProvider'
@@ -30,6 +30,7 @@ import {
   readAppSettings,
   SETTINGS_STORAGE_KEY,
 } from './lib/settings'
+import { focusReturnIsUsable } from './lib/settings-overlay'
 import { MAX_TRIM_DEG, TRIM_STEP_DEG } from './lib/solve-params'
 import { SolverClient } from './lib/solver-client'
 // The two warnings built below name a volume, a mass and two lengths, so they
@@ -95,10 +96,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // store's identity is not guaranteed for the shell's lifetime, so a re-read
   // would reset a user's edited settings back to disk. It sits ABOVE the
   // inputs read so the two initialisers see one bag and the boot does not
-  // flash defaults and then swap them. The Settings page (the third tab)
-  // changes it through `patchSettings` below (from the settings window over
-  // whichever tab is on screen), and the write-through effect after it writes
-  // every change straight through to storage.
+  // flash defaults and then swap them. The settings WINDOW (opened by the
+  // rail's gear) changes it through `patchSettings` below, and the
+  // write-through effect after it writes every change straight through to
+  // storage.
   const [settings, setSettings] = useState<AppSettings>(() => readAppSettings(store.read))
   // A NEW object per patch, never a mutation of the current one: the
   // write-through effect below compares IDENTITIES, so a patched-in-place bag
@@ -168,7 +169,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // again), so a counter would flip on the first pass and write on the
   // second - and the dev build of the desktop app writes the same
   // settings.json the shipped one reads. The state object's identity is
-  // stable until the Settings page changes something, which is exactly when
+  // stable until the settings window changes something, which is exactly when
   // the write belongs.
   const initialSettings = useRef(settings)
   useEffect(() => {
@@ -198,16 +199,24 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   const openSettings = useCallback(() => {
     // Read at the OPEN site, not the close one: by then the window's own
     // focus effect has already moved focus into the dialog.
-    settingsTrigger.current = document.activeElement
+    //
+    // What was focused is NOT always the gear: an engine that does not focus a
+    // button on mousedown (WebKit leaves `activeElement` on `<body>`) would
+    // store `<body>`, and restoring THAT focuses nothing while looking like a
+    // completed restore. The seam's rule names the unusable cases, and the gear
+    // - the only control that opens this window - is the fallback, so the
+    // restore is the same on every engine.
+    const from = document.activeElement
+    settingsTrigger.current = focusReturnIsUsable(from, document)
+      ? from
+      : document.getElementById(SETTINGS_GEAR_ID)
     setSettingsOpen(true)
   }, [])
   const closeSettings = useCallback(() => {
     setSettingsOpen(false)
     const back = settingsTrigger.current
-    // The guard: the rail never unmounts, but a focused node that has left
-    // the DOM takes no focus, and calling it anyway is a silent no-op that
-    // reads as a completed restore.
-    if (back instanceof HTMLElement && document.contains(back)) back.focus()
+    if (focusReturnIsUsable(back, document)) back.focus()
+    else document.getElementById(SETTINGS_GEAR_ID)?.focus()
   }, [])
   // The Compare tab's roster: the only Compare state that outlives a reload.
   // Records are immutable snapshots, and the roster de-duplicates by the run's
@@ -615,8 +624,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             </p>
           ))}
         {/*
-          All three tabs stay MOUNTED for the whole session - switching only
-          hides one. A tab's state dies with its component (the Compare slots,
+          Both tabs stay MOUNTED for the whole session - switching only hides one
+          (and the settings WINDOW stays mounted beside them, hidden by its own
+          class when closed). A tab's state dies with its component (the Compare slots,
           their loaded hulls and live solves, above all), so the old conditional
           render wiped everything on every switch. A hidden tab costs one
           idle render loop; its ResizeObserver re-fits it when shown again.

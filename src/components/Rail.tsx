@@ -2,6 +2,14 @@ import type { ReactNode } from 'react'
 
 export type TabKey = 'analyze' | 'compare'
 
+/**
+ * The id of the rail's gear button. `App.tsx` reads it to put focus back on
+ * close, so the restore works on an engine that never focused the button in
+ * the first place - which is why the id is declared HERE, beside the button,
+ * rather than spelled as a string at the place that uses it.
+ */
+export const SETTINGS_GEAR_ID = 'settings-gear'
+
 interface RailProps {
   tab: TabKey
   onTab: (tab: TabKey) => void
@@ -21,6 +29,10 @@ interface NavButtonProps {
    * they navigated somewhere, when what happened is a window opened.
    */
   expanded?: boolean
+  /** The element this control opens, when it opens one (the gear's dialog). */
+  controls?: string
+  /** Set only on the gear: a stable handle for the caller's focus restore. */
+  id?: string
   disabled?: boolean
   title?: string
   onClick?: () => void
@@ -31,6 +43,8 @@ function NavButton({
   label,
   active = false,
   expanded,
+  controls,
+  id,
   disabled = false,
   title,
   onClick,
@@ -39,8 +53,11 @@ function NavButton({
   return (
     <button
       type="button"
+      id={id}
       aria-current={expanded === undefined && active ? 'page' : undefined}
       aria-expanded={expanded}
+      aria-haspopup={controls === undefined ? undefined : 'dialog'}
+      aria-controls={controls}
       disabled={disabled}
       title={title}
       onClick={onClick}
@@ -120,14 +137,23 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
       </NavButton>
 
       <div className="mt-auto flex w-10 justify-center border-t border-line pt-2">
-        {/* The preferences entry: a TOGGLE of the settings window, not a tab.
-            It is styled active while the window is open, which is the only
-            thing that tells the user the window is still up after they have
-            clicked back onto the page behind it. */}
+        {/* The preferences entry: the gear that OPENS the settings window. It
+            is not a toggle, and cannot be: while the window is up its fixed
+            backdrop covers the rail, so a second press on this button's slot is
+            an outside click that closes the window - the click never reaches
+            this handler. (Making it a toggle was rejected as order-fragile:
+            React re-renders between that mousedown and the click, so a toggle's
+            closure would read the post-close state and immediately re-open.)
+
+            `active` still tracks the open state, which is what the keyboard
+            and a screen reader are told through `aria-expanded`; on screen the
+            dimmed page behind the window is what says the window is up. */}
         <NavButton
           label="Settings"
           active={settingsOpen}
           expanded={settingsOpen}
+          controls="settings-dialog"
+          id={SETTINGS_GEAR_ID}
           onClick={onOpenSettings}
           title="Settings — water, units, default conditions, models folder"
         >
