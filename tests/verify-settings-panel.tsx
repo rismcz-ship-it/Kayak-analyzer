@@ -47,6 +47,7 @@
 
 // A TYPE import, so it is erased at compile time: CompareView itself - which
 // pulls in the solver client and its workers - is never loaded in Node.
+import { readFileSync } from 'node:fs'
 import type { SlotState } from '../src/components/CompareView.js'
 import type { RunRecord } from '../src/lib/compare.js'
 import { WATER_DENSITY_KG_PER_M3 } from '../src/lib/hydrostatics.js'
@@ -414,6 +415,136 @@ check(
   freshHeelSlot.includes('aria-checked="true"') === true &&
     freshHeelSlot.includes('>+8\u00b0</output>') === true,
   'a slot with no record still shows its own applied heel',
+)
+
+// --- 7. the settings window over the page ------------------------------------
+
+console.log('\n=== 7. the settings window over the page ===')
+
+// Settings is no longer a page of its own: it is a window OVER the Analyze or
+// Compare tab, dismissed by clicking outside it. The dialog contract is what
+// a user of assistive technology is told - a window with no name and no
+// modality reads as a stray group of controls - and the mousedown placement
+// is what decides whether a click on a control inside closes it. A static
+// render carries the attributes; the wiring is read off the component's
+// source, the way §5 of `verify-compare-display.ts` reads its call sites.
+const { default: SettingsOverlay } = await import('../src/components/SettingsOverlay.js')
+
+/** The window as `App.tsx` mounts it: open, over the page's own pane. */
+const renderWindow = (settings: AppSettings, open = true): string =>
+  renderToStaticMarkup(
+    <UnitsProvider units={settings.units}>
+      <SettingsOverlay
+        settings={settings}
+        // Nothing here clicks anything, so the callback is never invoked.
+        onChange={() => {}}
+        onClose={() => {}}
+        open={open}
+      />
+    </UnitsProvider>,
+  )
+
+const openWindow = renderWindow(bag())
+
+check(openWindow.includes('role="dialog"') === true, 'the window is a dialog')
+check(openWindow.includes('aria-modal="true"') === true, 'and it is modal')
+check(
+  openWindow.includes('aria-labelledby="settings-dialog-title"') === true,
+  'the dialog names its title for a screen reader',
+)
+check(
+  openWindow.includes('id="settings-dialog-title"') === true &&
+    openWindow.includes('>Settings</h2>') === true,
+  "and that id is on the visible 'Settings' title",
+)
+
+// THE CLOSE BUTTON. A keyboard user must be able to leave, and the window's
+// first focusable is the way out - so it must sit BEFORE the panel's controls
+// in the window's DOM order, not after them.
+const closeAt = openWindow.indexOf('aria-label="Close settings"')
+const firstFieldAt = openWindow.indexOf('id="settings-water"')
+check(closeAt > 0 && firstFieldAt > closeAt, "the × button is the window's first focusable")
+
+// THE PANE IS THE BODY. The window is the SAME pane the page was: every group,
+// the seeded defaults and the desktop-only Browse all render inside it, so
+// this delivery moves the frame and changes nothing the page claims.
+for (const title of ['Water', 'Units', 'Default conditions', 'Models folder']) {
+  check(openWindow.includes(`>${title}</p>`), `the window shows the ${title} group`)
+}
+check(
+  openWindow.includes('id="settings-weight" type="text" inputMode="decimal"') === true &&
+    openWindow.includes('value="75"') === true,
+  "the window's fields seed exactly as the page's did",
+)
+check(openWindow.includes('>Browse</button>') === true, 'the window keeps its one Browse button')
+
+// THE BACKDROP. A dimmed page behind the window, and a window centered over
+// it - without the centering the window would sit against an edge and stop
+// reading as a window over the page.
+check(
+  openWindow.includes('aria-hidden="true"') === true && openWindow.includes('bg-ink/60') === true,
+  'the window dims the page behind it',
+)
+check(
+  openWindow.includes('fixed inset-0 z-40 flex items-center justify-center') === true,
+  'the window is centered over the page',
+)
+check(
+  openWindow.includes('max-h-[85vh]') === true &&
+    openWindow.includes('w-[min(560px,92vw)]') === true,
+  'the window is a bounded 560px pane that never outgrows the viewport',
+)
+
+// MOUNTED ONCE, HIDDEN WHEN CLOSED. The three default-condition fields hold
+// their raw strings in this component's state: a conditional render would
+// throw away a half-typed weight every time the window closed, and re-seed it
+// from the bag on the way back in - which reads as the settings reverting.
+const closedWindow = renderWindow(bag(), false)
+check(
+  closedWindow.includes('id="settings-weight"') === true &&
+    closedWindow.includes('value="75"') === true,
+  'a closed window keeps its fields mounted',
+)
+check(
+  /class="[^"]*hidden"/.test(closedWindow),
+  'and the closed window is hidden',
+  closedWindow.slice(0, 120),
+)
+check(
+  closedWindow.includes('id="settings-weight"') === true &&
+    closedWindow.indexOf(' hidden') < closedWindow.indexOf('id="settings-weight"'),
+  'the hidden class sits on the outer node, over the whole window',
+)
+
+// THE WIRING. A static render cannot show which node a handler is on, so the
+// three rules the window is built on are read off its source.
+const overlaySource = new TextDecoder().decode(
+  readFileSync(new URL('../src/components/SettingsOverlay.tsx', import.meta.url)),
+)
+check(
+  /onMouseDown=\{dismiss\}/.test(overlaySource) && /outsideClickWantsClose\(/.test(overlaySource),
+  'the backdrop node decides dismissal through the seam',
+)
+check(
+  /onMouseDown=\{[^}]*stopPropagation\(\)/.test(overlaySource),
+  'the window node stops a click inside from reaching the backdrop',
+)
+check(
+  /keyDismisses\(e\.key\)/.test(overlaySource) && /nextTabTarget\(/.test(overlaySource),
+  'the window traps Tab and closes on Escape through the same seam',
+)
+check(
+  overlaySource.includes('document.addEventListener') === false &&
+    overlaySource.includes('window.addEventListener') === false,
+  'no document-level listener is registered - nothing can outlive the overlay',
+)
+check(/\{open && \(/.test(overlaySource) === false, 'the window is never conditionally unmounted')
+check(
+  /useEffect\(/.test(overlaySource) &&
+    /\[open\]/.test(overlaySource) &&
+    /querySelector/.test(overlaySource) &&
+    /\.focus\(\)/.test(overlaySource),
+  'opening moves focus into the window',
 )
 
 console.log(
