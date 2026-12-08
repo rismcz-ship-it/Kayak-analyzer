@@ -135,8 +135,13 @@ export default function SettingsOverlay({
     >
       {/* The dimmed page. A click anywhere on it is an outside click, caught
           by this container's own mousedown; it carries no meaning of its own,
-          so it stays out of the accessibility tree. */}
-      <div className="absolute inset-0 bg-ink/60" aria-hidden="true" />
+          so it stays out of the accessibility tree.
+
+          The colour is `rail`, NOT `ink`: this is a dark theme, and `ink` is
+          the near-white TEXT tone (#e8edf1), so an `ink` scrim paints a milky
+          veil that makes the page behind it look LIGHTER, not dimmed. `rail`
+          is the palette's darkest tone and reads as the dim it is meant to be. */}
+      <div className="absolute inset-0 bg-rail/70" aria-hidden="true" />
 
       <div
         ref={dialogRef}

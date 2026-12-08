@@ -91,3 +91,8 @@ Files: `docs/superpowers/specs/2026-12-07-settings-tab-redesign.md`, `AGENTS.md`
 - It does not make the window draggable or resizable (Richard's simplicity rule; a fixed centered window has no z-order or reposition work).
 - It does not animate beyond a plain CSS transition class; no motion library, no focus-trap dependency, no portal (the dialog renders inside `UnitsProvider` in the normal tree).
 - It does not touch the solver, the geometry, the worker/fleet, the storage bag, the roster or the frozen spec.
+
+## Amendments after execution (2026-12-08, Richard's two visual calls)
+
+- **The backdrop is `bg-rail/70`, not the `bg-ink/60` written above.** `ink` is this dark theme's near-white TEXT tone (`#e8edf1`), so an ink scrim painted a milky veil and the page behind the window looked LIGHTER, not dimmed. `rail` is the palette's dark tone and the dim it was meant to be. `tests/verify-settings-panel.tsx` asserts the scrim is `rail` and is NOT `ink`, so the light-veil bug stays shut.
+- **The rail's Settings entry keeps its ORIGINAL icon** (three rules with three knobs), not the gear drawn above. The delivery that turned the tab into a window drew a gear; Richard asked for the original back and it is restored verbatim, so the icon is unchanged from the pre-window rail. "Gear" survives only as the informal name of the control — its DOM id and `SETTINGS_GEAR_ID` identifier were kept to leave the source-read assertions and the focus-restore handle alone.

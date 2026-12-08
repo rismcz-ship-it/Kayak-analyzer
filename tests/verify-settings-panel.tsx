@@ -512,8 +512,15 @@ check(
 // THE BACKDROP. A dimmed page behind the window, and a window centered over
 // it - without the centering the window would sit against an edge and stop
 // reading as a window over the page.
+//
+// The scrim colour is asserted as `rail` and asserted NOT to be `ink`, because
+// `ink` is this dark theme's near-white TEXT tone (#e8edf1): an `bg-ink` scrim
+// paints a milky veil and the page behind the window looks LIGHTER. That is
+// the bug this clause pins shut - a dim needs the palette's dark tone.
 check(
-  openWindow.includes('aria-hidden="true"') === true && openWindow.includes('bg-ink/60') === true,
+  openWindow.includes('aria-hidden="true"') === true &&
+    openWindow.includes('bg-rail/70') === true &&
+    openWindow.includes('bg-ink') === false,
   'the window dims the page behind it',
 )
 check(
@@ -573,9 +580,9 @@ check(
 // ...and the backdrop div itself carries no handler of its own: the wrapper's
 // mousedown is what catches a click on the dimmed page.
 const backdropLine =
-  overlaySource.split('\n').find((line) => line.includes('bg-ink/60')) ?? 'no backdrop line'
+  overlaySource.split('\n').find((line) => line.includes('bg-rail/')) ?? 'no backdrop line'
 check(
-  overlaySource.indexOf('onMouseDown={dismiss}') < overlaySource.indexOf('bg-ink/60') &&
+  overlaySource.indexOf('onMouseDown={dismiss}') < overlaySource.indexOf('bg-rail/') &&
     backdropLine.includes('onMouseDown') === false,
   'the handler sits above the backdrop, which carries none',
   backdropLine.trim(),
