@@ -1,4 +1,5 @@
-// The Settings page: `src/components/SettingsPanel.tsx`.
+// The Settings page and the window it lives in: `src/components/SettingsPanel.tsx`
+// (the pane) and `src/components/SettingsOverlay.tsx` (the frame around it).
 //
 // Why this suite exists. `verify-settings.ts` pins the settings BAG - what a
 // stored file is allowed to mean, and what it degrades to when hostile. It
@@ -41,7 +42,11 @@
 // which is where a mislabelled or mis-seeded field does its damage.
 //
 // The page is rendered inside `UnitsProvider`, exactly as `App.tsx` mounts it,
-// because `useUnits()` is where the labels and the spellings come from.
+// because `useUnits()` is where the labels and the spellings come from. §7
+// mounts the same pane inside the window (the overlay frames the page; the
+// page's own claims are unchanged by the frame), which is why the
+// re-solves-nothing claim above is asserted on the pane's buttons and the
+// window's own × button is pinned separately there.
 //
 // Run: npm.cmd exec -- tsx tests/verify-settings-panel.tsx
 

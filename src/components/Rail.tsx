@@ -1,15 +1,26 @@
 import type { ReactNode } from 'react'
 
-export type TabKey = 'analyze' | 'compare' | 'settings'
+export type TabKey = 'analyze' | 'compare'
 
 interface RailProps {
   tab: TabKey
   onTab: (tab: TabKey) => void
+  /** Open the settings window. It is a dialog over the page, not a tab. */
+  onOpenSettings: () => void
+  settingsOpen: boolean
 }
 
 interface NavButtonProps {
   label: string
   active?: boolean
+  /**
+   * Set only on a control that toggles something ELSE open (the settings
+   * gear, which opens a window over the page). Such a button is not a
+   * destination, so it reports `aria-expanded` instead of `aria-current` -
+   * announcing a toggle as the current page would tell a screen reader user
+   * they navigated somewhere, when what happened is a window opened.
+   */
+  expanded?: boolean
   disabled?: boolean
   title?: string
   onClick?: () => void
@@ -19,6 +30,7 @@ interface NavButtonProps {
 function NavButton({
   label,
   active = false,
+  expanded,
   disabled = false,
   title,
   onClick,
@@ -27,7 +39,8 @@ function NavButton({
   return (
     <button
       type="button"
-      aria-current={active ? 'page' : undefined}
+      aria-current={expanded === undefined && active ? 'page' : undefined}
+      aria-expanded={expanded}
       disabled={disabled}
       title={title}
       onClick={onClick}
@@ -42,12 +55,14 @@ function NavButton({
 }
 
 /**
- * The left rail: the app's only navigation. Three destinations — Analyze and
- * Compare do the work, Settings holds the preferences the other two read. The
- * slot at the foot is no longer reserved: it is where a future fourth
- * destination would join, without a redesign.
+ * The left rail: the app's only navigation. Two destinations — Analyze and
+ * Compare do the work. The foot is no longer a third destination: it is the
+ * entry that opens the settings WINDOW over whichever page is on screen, so
+ * changing the water or the units no longer costs the user the hull they were
+ * inspecting. That slot above the rule was reserved for a future destination
+ * and it stays as free as it was.
  */
-export default function Rail({ tab, onTab }: RailProps) {
+export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailProps) {
   return (
     <nav
       aria-label="Main"
@@ -105,42 +120,25 @@ export default function Rail({ tab, onTab }: RailProps) {
       </NavButton>
 
       <div className="mt-auto flex w-10 justify-center border-t border-line pt-2">
+        {/* The preferences entry: a TOGGLE of the settings window, not a tab.
+            It is styled active while the window is open, which is the only
+            thing that tells the user the window is still up after they have
+            clicked back onto the page behind it. */}
         <NavButton
           label="Settings"
-          active={tab === 'settings'}
-          onClick={() => onTab('settings')}
+          active={settingsOpen}
+          expanded={settingsOpen}
+          onClick={onOpenSettings}
           title="Settings — water, units, default conditions, models folder"
         >
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+            <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.5" />
             <path
-              d="M4 7h16M4 12h16M4 17h16"
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
               stroke="currentColor"
               strokeWidth="1.5"
               strokeLinecap="round"
-            />
-            <circle
-              cx="9"
-              cy="7"
-              r="2"
-              fill="var(--color-rail)"
-              stroke="currentColor"
-              strokeWidth="1.5"
-            />
-            <circle
-              cx="15"
-              cy="12"
-              r="2"
-              fill="var(--color-rail)"
-              stroke="currentColor"
-              strokeWidth="1.5"
-            />
-            <circle
-              cx="9"
-              cy="17"
-              r="2"
-              fill="var(--color-rail)"
-              stroke="currentColor"
-              strokeWidth="1.5"
+              strokeLinejoin="round"
             />
           </svg>
         </NavButton>

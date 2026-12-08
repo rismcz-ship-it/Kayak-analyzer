@@ -4,7 +4,7 @@ import CompareView from './components/CompareView'
 import ConditionsPanel from './components/ConditionsPanel'
 import Rail, { type TabKey } from './components/Rail'
 import ResultsPanel from './components/ResultsPanel'
-import SettingsPanel from './components/SettingsPanel'
+import SettingsOverlay from './components/SettingsOverlay'
 import { UnitsProvider } from './components/UnitsProvider'
 import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
 import { calculateLook } from './lib/analysis-currency'
@@ -96,8 +96,9 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // would reset a user's edited settings back to disk. It sits ABOVE the
   // inputs read so the two initialisers see one bag and the boot does not
   // flash defaults and then swap them. The Settings page (the third tab)
-  // changes it through `patchSettings` below, and the write-through effect
-  // after it writes every change straight through to storage.
+  // changes it through `patchSettings` below (from the settings window over
+  // whichever tab is on screen), and the write-through effect after it writes
+  // every change straight through to storage.
   const [settings, setSettings] = useState<AppSettings>(() => readAppSettings(store.read))
   // A NEW object per patch, never a mutation of the current one: the
   // write-through effect below compares IDENTITIES, so a patched-in-place bag
@@ -186,6 +187,28 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // hidden tab's render loop keeps running (painting the same frame) instead
   // of being torn down.
   const [tab, setTab] = useState<TabKey>('analyze')
+  // The settings WINDOW's state. It is not a third tab: it sits over whichever
+  // page is on screen, so both tabs stay mounted and an in-flight solve still
+  // lands while the window is open.
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  // What opened it, remembered so closing can put focus back. A dialog that
+  // leaves focus nowhere strands the user's next Tab at the top of the
+  // document, and the gear is a button nobody can find again from there.
+  const settingsTrigger = useRef<Element | null>(null)
+  const openSettings = useCallback(() => {
+    // Read at the OPEN site, not the close one: by then the window's own
+    // focus effect has already moved focus into the dialog.
+    settingsTrigger.current = document.activeElement
+    setSettingsOpen(true)
+  }, [])
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false)
+    const back = settingsTrigger.current
+    // The guard: the rail never unmounts, but a focused node that has left
+    // the DOM takes no focus, and calling it anyway is a silent no-op that
+    // reads as a completed restore.
+    if (back instanceof HTMLElement && document.contains(back)) back.focus()
+  }, [])
   // The Compare tab's roster: the only Compare state that outlives a reload.
   // Records are immutable snapshots, and the roster de-duplicates by the run's
   // CONTENT: the same run arriving twice (a re-import, a re-solve of the same
@@ -567,7 +590,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
 
   return (
     <div className="flex h-full overflow-hidden">
-      <Rail tab={tab} onTab={setTab} />
+      <Rail tab={tab} onTab={setTab} onOpenSettings={openSettings} settingsOpen={settingsOpen} />
       <main className="flex min-w-0 flex-1 flex-col">
         {/*
           The storage warnings sit ABOVE both tabs on purpose: they are raised
@@ -653,15 +676,20 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
             />
           </div>
           {/*
-            The third destination follows the other two exactly: it stays
-            MOUNTED for the whole session and switching only hides it. A
-            conditionally rendered pane would reset its dropdowns, its three
-            default-condition fields and its re-spelled unit every time it was
-            opened, which would read as the settings having reverted.
+            The settings window, mounted for the whole session like the two
+            tabs and hidden by its own class when closed - the same
+            stay-mounted rule, for a sharper reason here: the pane holds three
+            raw field strings, and an unmount would throw away a half-typed
+            default and re-seed it from the bag, which reads as the settings
+            having reverted. It sits INSIDE the provider because the pane
+            spells its numbers in the session's unit.
           */}
-          <div className={tab === 'settings' ? 'flex min-h-0 flex-1' : 'hidden'}>
-            <SettingsPanel settings={settings} onChange={patchSettings} />
-          </div>
+          <SettingsOverlay
+            settings={settings}
+            onChange={patchSettings}
+            onClose={closeSettings}
+            open={settingsOpen}
+          />
         </UnitsProvider>
       </main>
     </div>
