@@ -139,7 +139,7 @@ centre of buoyancy, both freeboards) is asserted in `verify-pose-truth.ts`.
 
 ```
 src/main.tsx                 React entry: mounts <App />
-src/App.tsx                  the app shell: upload, inputs, calculate, tabs, the shared mesh cache
+src/App.tsx                  the app shell: upload, inputs, calculate, tabs, the settings window (open + focus return), the shared mesh cache
 src/lib/geometry.ts          mesh utilities, orientation, decimation, section measurement
 src/lib/hydrostatics.ts      the solver: clipping, coefficients, stability, trim sweep
 src/lib/gz-marks.ts          GZ curve marks: peak, AVS, end-tip warning predicate
@@ -160,7 +160,8 @@ src/lib/model-hash.ts         SHA-256 of an STL's raw bytes — the mesh's ident
 src/lib/compare.ts            the Compare roster: immutable records, localStorage, the de-dup layer
 src/lib/compare-difference.ts  the Difference block's six metrics, its bar scaling and its verdict - pure text/no React
 src/lib/slot-solver.ts        one solve session per Compare slot, each on its own worker
-src/components/                GzChart, ResultsPanel, Upload, Viewer3D, Switch, Rail, ConditionsPanel, AnalyzeStage, CompareView, SlotPanel, CompareTable, CompareGzChart, CompareDifference, CompareStage, SettingsPanel, UnitsProvider
+src/lib/settings-overlay.ts   the settings window's dismissal rules: Escape, the Tab wrap, the outside-click test — pure, no DOM, so the dialog's keyboard behaviour is pinned without a browser
+src/components/                GzChart, ResultsPanel, Upload, Viewer3D, Switch, Rail, ConditionsPanel, AnalyzeStage, CompareView, SlotPanel, CompareTable, CompareGzChart, CompareDifference, CompareStage, SettingsPanel, SettingsOverlay, UnitsProvider
 tests/                        assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; no producer in src/ since the export was removed
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app
