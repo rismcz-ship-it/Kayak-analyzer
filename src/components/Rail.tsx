@@ -61,7 +61,7 @@ function NavButton({
       disabled={disabled}
       title={title}
       onClick={onClick}
-      className={`flex h-[52px] w-14 flex-col items-center justify-center gap-1 rounded-lg transition-colors ${
+      className={`flex h-[52px] w-16 flex-col items-center justify-center gap-1 rounded-lg transition-colors ${
         active ? 'bg-panel text-ink' : 'text-ink-3 hover:bg-panel hover:text-ink-2'
       } disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent`}
     >
@@ -83,12 +83,12 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
   return (
     <nav
       aria-label="Main"
-      className="flex w-16 shrink-0 flex-col items-center border-r border-line bg-rail py-4"
+      className="flex w-20 shrink-0 flex-col items-center border-r border-line bg-rail py-4"
     >
       {/* The app icon: the great-wave print, cropped square and shipped at
-          96 px — more than twice the 44 px slot, so a hidpi screen still gets
-          the full artwork instead of an upscaled 44. It carries its own navy
-          frame, so it needs no border on the rail. */}
+          96 px, drawn at 44 — so a hidpi screen gets the artwork itself
+          rather than an upscaled 44. It carries its own navy frame, so it
+          needs no border on the rail. */}
       <img src="/logo/wave-icon-96.png" alt="" className="mb-4 h-11 w-11" />
 
       <NavButton
@@ -97,7 +97,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
         onClick={() => onTab('analyze')}
         title="Analyze hydrostatics"
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
           <path
             d="M3 18h18M5 18c1.6-7 5.1-11 7-11s5.4 4 7 11"
             stroke="currentColor"
@@ -114,7 +114,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
         onClick={() => onTab('compare')}
         title="Compare two runs"
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
           <rect
             x="4"
             y="8"
@@ -136,7 +136,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
         </svg>
       </NavButton>
 
-      <div className="mt-auto flex w-10 justify-center border-t border-line pt-2">
+      <div className="mt-auto flex w-16 justify-center border-t border-line pt-2">
         {/* The preferences entry: the gear that OPENS the settings window. It
             is not a toggle, and cannot be: while the window is up its fixed
             backdrop covers the rail, so a second press on this button's slot is
@@ -164,7 +164,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
               is restored here verbatim - including the knobs' `--color-rail`
               fill, which matches the rail so the rule reads as passing behind
               each knob. */}
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
             <path
               d="M4 7h16M4 12h16M4 17h16"
               stroke="currentColor"
