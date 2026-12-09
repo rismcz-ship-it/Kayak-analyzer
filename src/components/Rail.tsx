@@ -91,50 +91,56 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
           needs no border on the rail. */}
       <img src="/logo/wave-icon-96.png" alt="" className="mb-4 h-11 w-11" />
 
-      <NavButton
-        label="Analyze"
-        active={tab === 'analyze'}
-        onClick={() => onTab('analyze')}
-        title="Analyze hydrostatics"
-      >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
-          <path
-            d="M3 18h18M5 18c1.6-7 5.1-11 7-11s5.4 4 7 11"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </NavButton>
+      {/* The two destinations as their own group, 8 px apart: each button's
+          hover highlight is its own rounded rectangle, and with no gap the
+          two rectangles touched, so hovering one entry read as lighting the
+          other. */}
+      <div className="flex flex-col gap-2">
+        <NavButton
+          label="Analyze"
+          active={tab === 'analyze'}
+          onClick={() => onTab('analyze')}
+          title="Analyze hydrostatics"
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
+            <path
+              d="M3 18h18M5 18c1.6-7 5.1-11 7-11s5.4 4 7 11"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </NavButton>
 
-      <NavButton
-        label="Compare"
-        active={tab === 'compare'}
-        onClick={() => onTab('compare')}
-        title="Compare two runs"
-      >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
-          <rect
-            x="4"
-            y="8"
-            width="7"
-            height="11"
-            rx="1.2"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-          <rect
-            x="13"
-            y="5"
-            width="7"
-            height="11"
-            rx="1.2"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-        </svg>
-      </NavButton>
+        <NavButton
+          label="Compare"
+          active={tab === 'compare'}
+          onClick={() => onTab('compare')}
+          title="Compare two runs"
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
+            <rect
+              x="4"
+              y="8"
+              width="7"
+              height="11"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+            <rect
+              x="13"
+              y="5"
+              width="7"
+              height="11"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+          </svg>
+        </NavButton>
+      </div>
 
       {/* The foot's rule rides 12 px above the entry it separates — close
           enough to read as belonging to the settings entry, after Richard
