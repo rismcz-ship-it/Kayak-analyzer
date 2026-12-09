@@ -61,7 +61,7 @@ function NavButton({
       disabled={disabled}
       title={title}
       onClick={onClick}
-      className={`flex h-[52px] w-16 flex-col items-center justify-center gap-1 rounded-lg transition-colors ${
+      className={`flex h-[52px] w-13 flex-col items-center justify-center gap-1 rounded-lg transition-colors ${
         active ? 'bg-panel text-ink' : 'text-ink-3 hover:bg-panel hover:text-ink-2'
       } disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent`}
     >
@@ -83,7 +83,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
   return (
     <nav
       aria-label="Main"
-      className="flex w-20 shrink-0 flex-col items-center border-r border-line bg-rail py-4"
+      className="flex w-18 shrink-0 flex-col items-center border-r border-line bg-rail py-4"
     >
       {/* The app icon: the great-wave print, cropped square and shipped at
           96 px, drawn at 44 — so a hidpi screen gets the artwork itself
@@ -136,7 +136,7 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
         </svg>
       </NavButton>
 
-      <div className="mt-auto flex w-16 justify-center border-t border-line pt-2">
+      <div className="mt-auto flex w-13 justify-center border-t border-line pt-2">
         {/* The preferences entry: the gear that OPENS the settings window. It
             is not a toggle, and cannot be: while the window is up its fixed
             backdrop covers the rail, so a second press on this button's slot is
