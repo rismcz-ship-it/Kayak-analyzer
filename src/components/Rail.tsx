@@ -136,7 +136,12 @@ export default function Rail({ tab, onTab, onOpenSettings, settingsOpen }: RailP
         </svg>
       </NavButton>
 
-      <div className="mt-auto flex w-13 justify-center border-t border-line pt-2">
+      {/* The foot's entry sits on the same 16 px rhythm as everything
+          else on the rail: `pt-4` above the button (beneath the rule) and
+          the rail's own `py-4` below it. With the old `pt-2` the button
+          pressed against the divider while a 16 px gap opened under it,
+          which read as a lopsided float. */}
+      <div className="mt-auto flex w-13 justify-center border-t border-line pt-4">
         {/* The preferences entry: the gear that OPENS the settings window. It
             is not a toggle, and cannot be: while the window is up its fixed
             backdrop covers the rail, so a second press on this button's slot is
