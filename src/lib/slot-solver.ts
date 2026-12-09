@@ -59,6 +59,9 @@ export class SlotSolver {
       // dropped these would search a different ladder.
       maxTrimDeg: MAX_TRIM_DEG,
       trimStepDeg: TRIM_STEP_DEG,
+      // The water the slot's answer came from, verbatim - a record solved in
+      // salt keeps it, an empty slot took it from the global setting.
+      water: inputs.water,
       positions,
     }
     return this.client.run(request, onProgress)

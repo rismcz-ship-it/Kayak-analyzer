@@ -1,7 +1,7 @@
 # Tauri v2 port — decision brief
 
-Status: **decided, not started.** Written 2026-12-01. Owner: Richard (product decisions), agent (implementation).
-Plan go-ahead from Richard 2026-12-01.
+Status: **implemented and verified in the real Tauri shell** (2026-12-02). Written 2026-12-01.
+Owner: Richard (product decisions), agent (implementation). Plan go-ahead from Richard 2026-12-01.
 
 ## The decision
 
@@ -10,13 +10,18 @@ webview UI.
 
 - The frontend (~8,600 lines of React 19 / TypeScript / Three.js / Recharts) is
   **unchanged**.
-- The solver, `src/lib/**`, and all 23 assertion suites are **unchanged**. The frozen
+- The solver, `src/lib/**`, and all 25 assertion suites are **unchanged** (plus one new:
+  `tests/verify-host.ts`, the seam's own suite). The frozen
   spec (`verify-orientation.ts`, the published baseline 2714.4 × 613.1 × 325.1 mm,
   trim +3.60°, LCB–LCG 1.68 mm) is **not re-pinned**.
-- Only three things change: the shell (`src-tauri/`, ~150 lines of Rust), the file input
-  (`Upload.tsx`), and settings storage (`localStorage` → a JSON file on disk).
-- New runtime dependencies, named per AGENTS.md rule 5: `@tauri-apps/api`,
-  `@tauri-apps/cli`. Rust crates: `tauri`, `serde`, `tauri-plugin-store`, `notify`.
+- Only four things change: the shell (`src-tauri/`, ~150 lines of Rust), the file input
+  (`Upload.tsx`), settings storage (`localStorage` → a JSON file on disk), and the one new
+  seam module `src/lib/host.ts` that the other two talk through.
+- New runtime dependencies, named per AGENTS.md rule 5: npm `@tauri-apps/api`,
+  `@tauri-apps/plugin-dialog` + dev `@tauri-apps/cli`. Rust crates: `tauri`, `serde`,
+  `tauri-plugin-dialog`. **`tauri-plugin-store` was dropped** — two `std::fs` commands
+  (`read_settings` / `write_settings`) hold the whole blob, so a store plugin would only
+  re-implement them. **`notify` is out of scope this pass** (no folder watch).
 
 ## What was rejected, and why
 
@@ -34,6 +39,11 @@ misdiagnosis. Say so out loud whenever this port is discussed.
 
 ## The measured evidence (test hull `tests/test-kayak.stl`, real code path, Node 22)
 
+First measured 2026-12-01, while the fleet work was landing. Absolute numbers on this
+machine moved between rounds (the serial solve was 6.2 s in one and 9.3 s in another
+under different machine load), so the table below is kept for its SHAPE and the
+single-run figures are superseded by the re-measurement further down.
+
 | stage | time | share |
 | --- | --- | --- |
 | disk read | 23.5 ms | 0.2% |
@@ -47,9 +57,43 @@ published baseline. Everything touching the file is **517 ms (5%)**; the 9 s is 
 solver. The orient stage also runs on the main thread, which is the UI freeze on every
 load.
 
-**Consequence: the port will not make loading feel fast.** It fixes the workflow
-(real paths, no dialogs, folder watch), and that is real, but the 9-second wait is
-CPU-bound in `solveTrim` and needs its own fix.
+### Re-measured 2026-12-02 on `feat/tauri-desktop-port` @ `807cb4c` (after the fleet)
+
+Same hull, same app default pose (75 kg, LCG 52%, KG 280 mm, heel 0°, ±4.5° at 0.1°),
+same machine, ONE process: serial `solveTrim` and the fleet's `solveInFleet` timed
+back to back, three runs each after a discarded warm-up, min reported. The fleet ran
+through the REAL coordinator with REAL nested `worker_threads` behind a `Worker` shim
+(only the worker runtime differs from a browser's) and its result was compared
+field-by-field against the serial one: **identical**.
+
+| stage | serial path (min) | fleet path (min) | fleet share of a load |
+| --- | --- | --- | --- |
+| disk read | 1.6 ms | 1.6 ms | 0.0% |
+| `sha256Hex` | 4.7 ms | 4.7 ms | 0.1% |
+| `STLLoader().parse` | 49.6 ms | 49.6 ms | 1.3% |
+| `autoOrientToZUp` | 5.4 ms | 5.4 ms | 0.1% |
+| `computeBounds` + `centerToOrigin` | 3.6 ms | 3.6 ms | 0.1% |
+| `computeVertexNormals` | 5.4 ms | 5.4 ms | 0.1% |
+| `analyzeMesh` | 196.6 ms | 196.6 ms | 5.2% |
+| **the solve** | **6,150.9 ms** | **3,539.9 ms** | **93.0%** |
+| **a load, end to end** | **6.42 s** | **3.81 s** | |
+
+**1.74×**, and `prepareSolveContext` (the decimate, 40,212 → 12,000 triangles) is
+865 ms of structurally serial work in BOTH paths — the pool parallelises the 30
+candidate angles and the 10 GZ angles, not the decimate or the final
+`findDraft0Trim`. Every result reproduced the baseline: trim 3.60°, draft 127.9 mm,
+991 planes, GM 106.9 mm, 10 GZ points, and the fleet's 30 progress messages in ladder
+order.
+
+**Consequence: the "8.98 s / 94.6%" line above is stale twice over.** The fleet
+(`0586f61`) already cut the solve by 1.74× before the port began, so a load that cost
+~9.5 s costs ~3.8 s today; and the SHARE is still ~93% — the solve remains the load,
+just at a third of the size. The remaining ceilings, in order: the decimate (865 ms,
+structurally serial), per-angle clipper cost, and the unproven part of the fleet —
+nested module workers actually RUNNING in WebView2/Chromium, which no Node measurement
+can show. If WebView2 refuses them, the app silently runs the 6.15 s serial path with
+correct answers, so the only way to tell the two paths apart on Richard's machine is a
+real `tauri dev` boot (see Open below).
 
 ## Known traps
 
@@ -70,8 +114,45 @@ CPU-bound in `solveTrim` and needs its own fix.
 5. **`Upload.tsx` is the file the whole complaint is about** — the `<input type="file">`
    becomes a native dialog plus a list, and `UploadHandle.open` (Compare's "Replace STL")
    has to work against whatever seam replaces it.
+6. **Screen automation is DPI-virtualised unless you fix it first.** A PowerShell
+   automation script that does not call `SetProcessDpiAwarenessContext(-4)` reads the
+   screen through `GetSystemMetrics` as 1536×864 while the real one is 1920×1080 at 125%
+   scaling, and `SendInput`'s absolute normalisation expects *physical* pixels — so every
+   click lands at 0.8× the intended point and appears to "miss". DPI awareness must be the
+   FIRST call in any click script; only then are screen coordinates comparable.
+7. **A console-subsystem release binary gives the INSTALLED app a terminal window**
+   (2026-12-09, found on the teacher build). It shipped once already: `main.rs` lacked
+   `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, so Windows
+   gave the app a console, and closing that console killed the app. The dev build KEEPS
+   its console on purpose — that is where `tauri dev` prints errors. The tell is the PE
+   header: subsystem 2 = GUI, 3 = console. Read it with
+   `[BitConverter]::ToUInt16($b, [BitConverter]::ToUInt32($b,0x3C)+92)`, and check the
+   INSTALLED copy, not just the bundle output — the installer is the artifact that ships.
 
-## Toolchain state on Richard's machine (as of 2026-12-01)
+## What is verified (2026-12-02, Richard's machine, real shell)
+
+| acceptance item | evidence |
+| --- | --- |
+| Rust toolchain | `cargo check` passes (rustc 1.100.1, MSVC link works despite Git-for-Windows `link.exe` first on PATH) |
+| App boots | real Tauri window titled `Kayak Analyzer`, full UI rendered, no crash overlay |
+| Native dialog | "Browse files" opens a real Windows picker titled **"Open a kayak STL"** with the **`STL (*.stl)`** filter set — `@tauri-apps/plugin-dialog` + `dialog:default` capability work |
+| End-to-end solve | `tests/test-kayak.stl` picked from the native dialog → bounds 2,714.4 × 613.1 × 325.1 mm, watertight → Draft 127.9 mm, **Trim +3.6° bow up**, **Bow freeboard 222.2 mm**, **Stern freeboard 22.3 mm**, GM 106.9 mm, GZ_max 23.8 mm at 20°, AVS ≈ 40.7° — the baseline reproduced exactly |
+| Disk storage | `%APPDATA%\com.kayak.analyzer\settings.json` (2251 bytes) holds `kayak-analyzer.compare.v1` = one real record, with `modelHash` `849e5a02…ced0626`, `trimDeg 3.6`, `bowFreeboardMm 222.2`, `planesEvaluated 991`, `converged true` |
+| `crypto.subtle` under the live origin | Node `crypto` independently confirms `sha256(tests/test-kayak.stl)` = `849e5a02…ced0626` — `useHttpsScheme: true` did its job, so the Compare roster is not silently refusing records |
+| Compare tab | rail "Compare" renders both slots and the empty state |
+| Unit tests | all 25 assertion suites chained by `npm test` |
+| Packaged build | `npm run build` exits 0; `dist/assets/fleet-worker-CiZFAytU.js` is emitted **self-contained** (no import/export statements) and both spawn sites (`solver-fleet.ts`, `solver-client.ts`) stay literal |
+| Release bundle built, installed and launched | 2026-12-09: `npm run tauri build` → `bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe` (2.37 MiB) + `bundle/msi/Kayak Analyzer_0.1.0_x64_en-US.msi` (3.37 MiB). Silent NSIS install on Richard's box; the installed exe launches titled "Kayak Analyzer", renders the full UI inside the packaged WebView2 (screenshot verified) and closes cleanly. NOT yet verified: a full solve through the installed binary (native dialog → Calculate → the baseline numbers) — the dev shell verified that 2026-12-02 and the shipped binary shares its Rust and its dist, so the teacher walkthrough doubles as that check |
+| Console-free launch (the teacher build) | 2026-12-09, found on the first shipped installer: the release binary was **console-subsystem**, so Windows opened a terminal window beside the app and closing that terminal closed the app. Fixed in `src-tauri/src/main.rs` with `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` — console in dev, GUI in release. Verified: PE subsystem 2 (GUI) in both the release exe and the installed copy; the reinstalled app launches titled "Kayak Analyzer" with **0 `conhost.exe` children**, renders the full UI, and exits cleanly. The teacher package's installer was refreshed with this build (SHA-256 `B750D322…B2C2A29`) |
+| The web build still works | `isDesktop()` is false in a tab; the same `npm run dev` + `npm run build` are the browser ones |
+| Load cost, re-measured 2026-12-02 | one Node process, HEAD `807cb4c`: serial `solveTrim` 6,150.9 ms vs the fleet's `solveInFleet` 3,539.9 ms (1.74×), results field-for-field identical, baseline reproduced (trim 3.60°, draft 127.9 mm, 991 planes, GM 106.9 mm) |
+
+STL bytes cross the bridge as `tauri::ipc::Response` (an `ArrayBuffer`), not as a serde
+`Vec<u8>` — a JSON array of numbers would be several times the size of the file. The 25 MB
+cap is enforced in the frontend from `stl_meta`'s `size_bytes`, with a mirror check in
+`read_stl_bytes` as the last line of defence only.
+
+## Toolchain state on Richard's machine (as of 2026-12-02)
 
 | prerequisite | status |
 | --- | --- |
@@ -79,29 +160,37 @@ CPU-bound in `solveTrim` and needs its own fix.
 | Node 22.22.3 / npm 10.9.8 | ✅ |
 | Rust 1.100.1 (rustup, `x86_64-pc-windows-msvc`) | ✅ installed via winget |
 | Windows 11 SDK 10.0.26100.0 | ✅ added to VS 18 Community |
-| MSVC C++ build tools (`cl.exe` / `link.exe`) | ❌ installing — component `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` |
-| Git-for-Windows `link.exe` | ⚠️ first on PATH — shadows MSVC's; the build may need the MSVC bin dir prepended |
+| MSVC C++ build tools (`cl.exe` / `link.exe`) | ✅ installed — the component landed and `cargo check` + `npm run build` both link |
+| Git-for-Windows `link.exe` | ⚠️ first on PATH — shadows MSVC's, but `cargo` still finds the right one; re-check if a link error ever appears |
 
-VS 18 Community is a minimal 38-package install (no C++ workload). Hello-world `rustc`
-build fails until the MSVC component lands, then must be re-verified.
+VS 18 Community is a minimal 38-package install (no C++ workload); the C++ component was
+added to it and is verified by a passing `cargo check`.
 
 ## Open questions
 
-1. **Sequencing** — solver-first (recommended) / port-first / both. The two don't overlap
-   in files. Not yet answered. The solver work needs no toolchain, so it can start while
-   Rust finishes installing.
-2. **Will anyone but Richard run this app?** Gates packaging and signing, not the
-   architecture.
+1. **Will anyone but Richard run this app?** Gates packaging and signing, not the
+   architecture. **Answered 2026-12-09: yes — Richard's teacher gets the first installer.**
+   Only the SmartScreen question that follows from an unsigned build remains (documented for
+   the tester in `docs/teacher-quick-start.md`).
+2. **Which path does the desktop app actually run — the fleet or the serial fallback?**
+   The nested `worker_threads` measurement proves the coordinator and the speedup under
+   Node; nested module workers RUNNING in WebView2/Chromium is still unmeasured (see
+   "Measured speedup" in `docs/notes/solver-fleet.md`). One `tauri dev` boot settles it:
+   the same hull solved in ~3.5 s proves the fleet, ~6.2 s proves the silent fallback,
+   and the answers are identical either way, so the wall clock is the only tell.
 
 ## Next steps
 
-1. Finish the MSVC install, verify `rustc` hello-world, restart OpenCode so `cargo` is on
-   PATH.
-2. Scaffold `src-tauri/` (`tauri.conf.json` with `useHttpsScheme: true`, `main.rs` ~5
-   commands, capabilities, `Cargo.toml`).
-3. Move file access behind one seam so the shell is swappable, then swap `Upload.tsx`
-   and `App.tsx` storage.
-4. Build and run all 23 suites **on Richard's machine**, and specifically re-check
-   `sha256Hex` and the Compare roster under the real origin.
-5. Only then decide on the folder watcher and save-to-disk (`references/` schemas still
-   have no producer — that export was removed 2026-11-26).
+1. **The distribution question is answered (2026-12-09: the teacher) and the first installer
+   exists** — `src-tauri/target/release/bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe`.
+   Signing is the only thing packaging still lacks: an unsigned installer shows the teacher a
+   SmartScreen wall (trap 3, now real — see `docs/teacher-quick-start.md`). A code-signing
+   certificate is the only honest fix and is a purchase, not code.
+2. The folder watcher (`notify`) and a save-to-disk export (`references/` schemas still
+   have no producer — that export was removed 2026-11-26) are both deliberately **not**
+   built. Revisit them only if the workflow needs them.
+3. The speed picture was re-measured 2026-12-02 after the fleet landed: a load is ~3.8 s
+   end to end, of which the solve is ~3.5 s (93%). The port did not move that number and
+   was never meant to; the fleet did. What is LEFT in the solve is the parity between
+   this Node figure and the desktop app (nested module workers running in WebView2 —
+   open question 2) and, underneath it, the decimate's 865 ms of structurally serial work.

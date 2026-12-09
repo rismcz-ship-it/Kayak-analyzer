@@ -8,10 +8,18 @@ import {
   type SlotInputs,
   slotConditions,
 } from '../lib/compare'
-import { DEFAULT_KG_MM } from '../lib/hydrostatics'
-import { HEEL_MAX, HEEL_MIN, type NumericInputs, parseInputs, scaleNotice } from '../lib/inputs'
+import {
+  HEEL_MAX,
+  HEEL_MIN,
+  type NumericInputs,
+  parseInputs,
+  scaleNotice,
+  seedInputFields,
+} from '../lib/inputs'
+import type { UnitSystem } from '../lib/settings'
 import type { SlotState } from './CompareView'
 import Switch from './Switch'
+import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh, rescaleMesh, type UploadHandle } from './Upload'
 import { SLOT_COLORS } from './Viewer3D'
 
@@ -45,6 +53,18 @@ interface SlotPanelProps {
   /** Which slot this is: the badge, its overlay colour, and its input ids. */
   label: 'A' | 'B'
   slot: SlotState
+  /**
+   * The red line's text: why this slot is not solving right now — a condition
+   * outside the form's gate, or a hull the clipper could not close. Null while
+   * the slot may solve.
+   *
+   * Derived per RENDER by CompareView from the conditions now on screen, never
+   * stored in the slot: a band quotes its range in the session's own unit, and
+   * a stored copy kept the spelling it was written in until the next solve ran
+   * — the one deliberately stale line in the tab, while the fields beside it
+   * re-spelled on the spot.
+   */
+  band: string | null
   /** The record this slot shows, or null when nothing is picked. */
   record: RunRecord | null
   onInputs: (inputs: SlotInputs) => void
@@ -58,14 +78,30 @@ interface SlotPanelProps {
   onClearMesh: () => void
   /** Empty the slot completely: its record, its STL and its answer all go. */
   onClearSlot: () => void
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default.
+   */
+  modelsPath?: string
 }
 
-function fieldStrings(record: RunRecord | null): NumericInputs {
-  return {
-    weightInput: String(record?.inputs.weightKg ?? 75),
-    lcgInput: String(record?.inputs.lcgPctLwl ?? 52),
-    kgInput: String(record?.inputs.kgMm ?? DEFAULT_KG_MM),
-  }
+/**
+ * The three field strings a slot opens with, in the session's own unit.
+ *
+ * The SLOT is the source, not the record: its conditions are the ones being
+ * solved, they are already kg/mm in CompareView, and they are what a record
+ * only ever DESCRIBES (provenance). A record that cannot be opened - the
+ * Compare tab's "add a model" path, a slot with no hull from the store - still
+ * has a slot, so these never need a fallback number.
+ *
+ * The spelling is `seedInputFields`'s — the one the home tab and the Settings
+ * page read their defaults with — so a slot that a record picked from the
+ * roster opens on exactly the numbers that page describes. CompareView keys this
+ * panel on the session's units too, so switching units remounts it and these
+ * are read again: no effect rewrites a string under someone's cursor.
+ */
+function fieldStrings(inputs: SlotInputs, units: UnitSystem): NumericInputs {
+  return seedInputFields(inputs, units)
 }
 
 /**
@@ -144,21 +180,35 @@ function Note({
 export default function SlotPanel({
   label,
   slot,
+  band,
   record,
   onInputs,
   onMesh,
   onClearMesh,
   onClearSlot,
+  modelsPath = '',
 }: SlotPanelProps) {
   const colorIndex = label === 'A' ? 0 : 1
-  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(record))
-  const [heelDeg, setHeelDeg] = useState(() => record?.inputs.heelDeg ?? 0)
+  const { units } = useUnits()
+  // The field labels follow the session exactly as the field strings do: a
+  // weight spelled "165" beside a "kg" is a mislabelled number.
+  const massUnit = units === 'imperial' ? 'lb' : 'kg'
+  const lengthUnit = units === 'imperial' ? 'in' : 'mm'
+  const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(slot.inputs, units))
+  // The same source for the heel, and it matters: `slot.inputs.heelDeg` IS the
+  // record's heel on a pick (a pick copies the record's conditions into the
+  // slot), and afterwards it is the angle the slot is ACTUALLY solving at.
+  // Reading the record here instead showed a heel the slot was not solving at
+  // on every remount - and CompareView keys this panel on the session's units,
+  // so a units switch remounts it - while the next field commit emitted the
+  // record's 0, silently dropping an applied heel.
+  const [heelDeg, setHeelDeg] = useState(() => slot.inputs.heelDeg)
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
-  // toggle off the slot solves at 0 whatever the slider last read. A restored
-  // record picks the toggle up from its own heel - a non-zero one could only
-  // have been written with the toggle on, which is the same rule
-  // `readStoredInputs` boots the home form with.
-  const [showHeel, setShowHeel] = useState(() => (record?.inputs.heelDeg ?? 0) !== 0)
+  // toggle off the slot solves at 0 whatever the slider last read. The toggle
+  // opens the way the SLOT's heel says: a non-zero one could only have been
+  // carried in with the toggle on, which is the same rule a non-zero restored
+  // heel used to boot the home form with.
+  const [showHeel, setShowHeel] = useState(() => slot.inputs.heelDeg !== 0)
   // The STL that does not hash to this record's, awaiting an explicit choice.
   const [mismatch, setMismatch] = useState<LoadedMesh | null>(null)
   /**
@@ -178,7 +228,8 @@ export default function SlotPanel({
   // behind the "Replace STL" button, which opens its picker on its own click.
   const uploadRef = useRef<UploadHandle | null>(null)
 
-  const parsed = parseInputs(numeric)
+  // Parsed in the session's own unit, so the shared kg/mm bounds stay one gate.
+  const parsed = parseInputs(numeric, units)
   /**
    * The conditions the panel is showing RIGHT NOW: the typed numbers (or the
    * slot's own last valid triple while a field is momentarily invalid) and the
@@ -190,6 +241,10 @@ export default function SlotPanel({
       : slot.inputs,
     showHeel,
     heelDeg,
+    // Water is not a text field, so it never travels through this form: it
+    // is the slot's own, carried untouched from the record's pick or from
+    // the global setting the empty slot followed.
+    slot.inputs.water,
   )
   /**
    * Is the live answer an answer to THESE conditions? A live result belongs to
@@ -214,13 +269,14 @@ export default function SlotPanel({
   const commitNumeric = (patch: Partial<NumericInputs>) => {
     const next = { ...numeric, ...patch }
     setNumeric(next)
-    const p = parseInputs(next)
+    const p = parseInputs(next, units)
     if (p.weightKg !== null && p.lcgPercent !== null && p.kgMm !== null) {
       onInputs(
         slotConditions(
           { weightKg: p.weightKg, lcgPctLwl: p.lcgPercent, kgMm: p.kgMm },
           showHeel,
           heelDeg,
+          slot.inputs.water,
         ),
       )
     }
@@ -232,12 +288,12 @@ export default function SlotPanel({
    * the heel under the toggle's rule.
    */
   const emitConditions = (showHeelNow: boolean, heelNow: number) => {
-    const p = parseInputs(numeric)
+    const p = parseInputs(numeric, units)
     const parsedTriple =
       p.weightKg !== null && p.lcgPercent !== null && p.kgMm !== null
         ? { weightKg: p.weightKg, lcgPctLwl: p.lcgPercent, kgMm: p.kgMm }
         : slot.inputs
-    onInputs(slotConditions(parsedTriple, showHeelNow, heelNow))
+    onInputs(slotConditions(parsedTriple, showHeelNow, heelNow, slot.inputs.water))
   }
 
   /**
@@ -315,6 +371,11 @@ export default function SlotPanel({
   const shownName = displayedName(slot, record) ?? 'empty slot'
   const shownHash = displayedModelHash(slot, record)
   const colour = `#${SLOT_COLORS[colorIndex].toString(16).padStart(6, '0')}`
+  // The red line: the view's band while it has one, else the single message a
+  // solve can raise at run time. They are mutually exclusive in practice - the
+  // stop path clears `error`, and a solve is only ever started once both gates
+  // pass - so the band is the one that may name the rules.
+  const bandText = band ?? slot.error
 
   return (
     <section className="rounded-lg border border-line bg-panel p-3">
@@ -346,7 +407,7 @@ export default function SlotPanel({
         <Field
           id={`${label}-weight`}
           label="Weight"
-          unit="kg"
+          unit={massUnit}
           value={numeric.weightInput}
           error={parsed.weightError}
           onChange={(weightInput) => commitNumeric({ weightInput })}
@@ -362,7 +423,7 @@ export default function SlotPanel({
         <Field
           id={`${label}-kg`}
           label="KG above keel"
-          unit="mm"
+          unit={lengthUnit}
           value={numeric.kgInput}
           error={parsed.kgError}
           onChange={(kgInput) => commitNumeric({ kgInput })}
@@ -433,12 +494,12 @@ export default function SlotPanel({
           </p>
         </div>
       )}
-      {slot.error && (
+      {bandText !== null && (
         <p
           className="mt-2 rounded-md border border-bad/40 bg-bad/10 px-2 py-1 text-[11px] text-bad"
           role="alert"
         >
-          {slot.error}
+          {bandText}
         </p>
       )}
       {/* Honest prose: the claim "at the conditions above" only holds while
@@ -448,7 +509,7 @@ export default function SlotPanel({
           makes the answer on screen the PREVIOUS solve's, which the solver
           status says instead. */}
       {!slot.solving &&
-        !slot.error &&
+        !bandText &&
         liveIsCurrent &&
         !parsed.weightError &&
         !parsed.lcgError &&
@@ -465,7 +526,7 @@ export default function SlotPanel({
           top (`useSlotSolve`), no solve is ever scheduled, and the typed
           conditions only take effect once an STL is loaded - the old wording
           promised a re-solve that could not happen. */}
-      {!slot.solving && !slot.error && !slot.live && record !== null && (
+      {!slot.solving && !bandText && !slot.live && record !== null && (
         <Note>
           {slot.mesh
             ? 'Showing the saved run — edit a condition to re-solve.'
@@ -510,7 +571,7 @@ export default function SlotPanel({
           )}
           {slot.mesh.scaleAdvice && (
             <Note tone="warn">
-              {scaleNotice(slot.mesh.scaleAdvice, maxDim)}
+              {scaleNotice(slot.mesh.scaleAdvice, maxDim, units)}
               {slot.mesh.scaleAdvice.kind === 'metres' && (
                 <button
                   type="button"
@@ -530,7 +591,13 @@ export default function SlotPanel({
               REPORTS them here instead - otherwise a file that failed to parse
               would disappear without a word. */}
           <div className="hidden">
-            <Upload ref={uploadRef} onLoaded={handleRepick} compact onStatus={reportPickStatus} />
+            <Upload
+              ref={uploadRef}
+              onLoaded={handleRepick}
+              modelsPath={modelsPath}
+              compact
+              onStatus={reportPickStatus}
+            />
           </div>
           {pickStatus?.busy && <Note>Parsing the picked file…</Note>}
           {pickStatus?.error && (
@@ -544,11 +611,17 @@ export default function SlotPanel({
           <p className="mb-2 text-[11px] text-ink-3">
             This record's STL is not in memory — load it to see the hull on the stage.
           </p>
-          <Upload ref={uploadRef} onLoaded={handleRepick} compact />
+          <Upload ref={uploadRef} onLoaded={handleRepick} modelsPath={modelsPath} compact />
         </div>
       ) : (
         <div className="mt-2">
-          <Upload ref={uploadRef} onLoaded={handleRepick} compact prompt="Drop a hull here" />
+          <Upload
+            ref={uploadRef}
+            onLoaded={handleRepick}
+            modelsPath={modelsPath}
+            compact
+            prompt="Drop a hull here"
+          />
         </div>
       )}
       {/* The re-pick gate's answer, whichever state the pick happened in: a

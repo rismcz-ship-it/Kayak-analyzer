@@ -59,6 +59,16 @@
 //      puts it on screen: with the props deleted, or both wired to the same
 //      column, every string check here still passes.
 //
+//   7. And Task 5 put a unit system under this module's two number-carrying
+//      folds - `differenceRows` and `differenceVerdict` - without one
+//      assertion over either: the suite drove the stale note, which is the
+//      part with no numbers in it. A bound readout called with the wrong
+//      session is exactly where a wrong label is invisible, because "4.2 mm"
+//      and "4.2 in" are both plausible numbers. Section 6 runs both folds in
+//      metric and imperial and pins the one rule that makes a spelling safe:
+//      the strings move, the raw values the bars are scaled from do not, and
+//      the threshold that decides whether a clause exists is judged on them.
+//
 // Run: npm.cmd exec -- tsx tests/verify-compare-display.ts
 
 import { readFileSync } from 'node:fs'
@@ -70,8 +80,14 @@ import {
   displayedName,
   poseIsForeign,
   recordConditionLabel,
+  type SlotInputs,
 } from '../src/lib/compare.js'
-import { differenceStaleNote } from '../src/lib/compare-difference.js'
+import {
+  type DifferenceRow,
+  differenceRows,
+  differenceStaleNote,
+  differenceVerdict,
+} from '../src/lib/compare-difference.js'
 import { gzMarks } from '../src/lib/gz-marks.js'
 import type { GZPoint, TrimSolveResult } from '../src/lib/hydrostatics.js'
 import { SHA256_HEX_PATTERN } from '../src/lib/model-hash.js'
@@ -500,14 +516,70 @@ console.log('\n=== the displayed name is the hull the numbers describe ===')
   // F3: the picker's second line. Two runs of one hull used to render
   // identically, so the conditions are what tells them apart.
   check(
-    recordConditionLabel({ weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }) ===
-      '75 kg · LCG 52% · KG 280 mm',
+    recordConditionLabel({
+      weightKg: 75,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 0,
+      water: 'fresh',
+    }) === '75 kg · LCG 52% · KG 280 mm',
     'the roster label carries the conditions',
   )
   check(
-    recordConditionLabel({ weightKg: 85, lcgPctLwl: 52, kgMm: 280, heelDeg: 10 }) ===
-      '85 kg · LCG 52% · KG 280 mm · heel +10°',
+    recordConditionLabel({
+      weightKg: 85,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 10,
+      water: 'fresh',
+    }) === '85 kg · LCG 52% · KG 280 mm · heel +10°',
     'two runs of one hull differ in their label',
+  )
+  // The water is a condition too, so it joins the label when it is salt: fresh
+  // stays unmarked exactly like heel 0 does, and the clause is what tells two
+  // runs of one hull apart when the water alone changed the answer.
+  check(
+    recordConditionLabel({
+      weightKg: 85,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 10,
+      water: 'salt',
+    }) === '85 kg · LCG 52% · KG 280 mm · heel +10° · in salt water',
+    'a salt run says so in its label',
+  )
+  // And a record written before water became a condition carries no water key
+  // at all. The roster's restore path normalises those to fresh, but this
+  // function is exported on its own, so a missing key must not read as the
+  // denser water — the label is what a user reads the answer's conditions from.
+  check(
+    recordConditionLabel({
+      weightKg: 75,
+      lcgPctLwl: 52,
+      kgMm: 280,
+      heelDeg: 0,
+    } as unknown as SlotInputs) === '75 kg · LCG 52% · KG 280 mm',
+    'a water-less record labels as fresh',
+  )
+  // The unit is a SPELLING of the stored snapshot, never a condition: the record
+  // keeps kg/mm and the label re-reads it in the session's unit - at the one
+  // decimal every other readout defaults to, so a roster line and a panel cannot
+  // spell one number two ways - while LCG stays a percentage in both, the
+  // separator stays the middle dot, and the metric spellings above are unchanged.
+  // A session that switches to imperial must not re-render one hull's conditions
+  // as if they were another run's.
+  check(
+    recordConditionLabel(
+      {
+        weightKg: 75,
+        lcgPctLwl: 52,
+        kgMm: 280,
+        heelDeg: 0,
+        water: 'fresh',
+      },
+      'imperial',
+    ) === '165.3 lb · LCG 52% · KG 11 in',
+    'an imperial session re-spells the same label',
   )
 }
 
@@ -843,9 +915,9 @@ check(
 // rendered from those two values and nothing else. Slot A has answered at
 // 75 kg and its weight field now reads 90 (the edit); slot B has answered at
 // the conditions it shows.
-const inputs75 = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
-const inputs80 = { weightKg: 80, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
-const inputs90 = { weightKg: 90, lcgPctLwl: 52, kgMm: 280, heelDeg: 0 }
+const inputs75: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
+const inputs80: SlotInputs = { weightKg: 80, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
+const inputs90: SlotInputs = { weightKg: 90, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
 const slotA = {
   recordId: null,
   mesh: null,
@@ -908,6 +980,185 @@ check(
   /const staleNote = differenceStaleNote\(staleA, staleB, both\)/.test(blockSource),
   'the block derives the note from its two props and what is on screen',
 )
+
+// --- 6. the Difference rows and verdict, in both unit systems ------------------
+
+console.log('\n=== the Difference rows and verdict in metric and imperial ===')
+
+// Sections 1-5 drove `differenceStaleNote`, which is the one part of
+// `compare-difference.ts` with no numbers in it. The two folds that DO carry
+// numbers take the session's unit system, and nothing here reached either of
+// them until this section. What a unit system must move is the STRING and
+// nothing else: the bars are scaled from the raw values, the tone is judged on
+// the raw difference, and an angle row is never converted at all.
+const metricRows = differenceRows(staleResult, liveResult, 'metric')
+const imperialRows = differenceRows(staleResult, liveResult, 'imperial')
+
+const rowOf = (rows: DifferenceRow[], key: string): DifferenceRow =>
+  rows.find((r) => r.key === key) as DifferenceRow
+
+// A LENGTH row converts in both its cells and its delta, and the delta carries
+// the unit it is actually in.
+for (const [key, metricText, imperialText] of [
+  ['draft', '128', '5'],
+  ['gm', '107', '4.2'],
+  ['lwl', '2,212', '87.1'],
+] as const) {
+  const m = rowOf(metricRows, key)
+  const i = rowOf(imperialRows, key)
+  check(m.a.text === metricText, `${key}: metric prints ${JSON.stringify(metricText)}`, m.a.text)
+  check(
+    i.a.text === imperialText,
+    `${key}: imperial prints ${JSON.stringify(imperialText)}`,
+    i.a.text,
+  )
+}
+check(
+  rowOf(metricRows, 'draft').b.text === '120',
+  'draft: the other cell converts too',
+  rowOf(metricRows, 'draft').b.text,
+)
+check(
+  rowOf(imperialRows, 'draft').b.text === '4.7',
+  'draft: the other cell converts too, in inches',
+  rowOf(imperialRows, 'draft').b.text,
+)
+check(
+  rowOf(metricRows, 'draft').delta?.text === '+8',
+  'draft: the metric delta reads +8 mm',
+  rowOf(metricRows, 'draft').delta?.text ?? '',
+)
+check(
+  rowOf(imperialRows, 'draft').delta?.text === '+0.3',
+  'draft: the imperial delta reads the same 8 mm as +0.3 in',
+  rowOf(imperialRows, 'draft').delta?.text ?? '',
+)
+check(
+  rowOf(metricRows, 'draft').delta?.unit === 'mm',
+  'draft: the metric delta is labelled mm',
+  rowOf(metricRows, 'draft').delta?.unit ?? '',
+)
+check(
+  rowOf(imperialRows, 'draft').delta?.unit === 'in',
+  'draft: the imperial delta is labelled in',
+  rowOf(imperialRows, 'draft').delta?.unit ?? '',
+)
+
+// The GM row's TONE is 'bad' in both, because the judgement is made on the
+// 23 mm raw difference and not on the 0.9 in one: a threshold re-judged in the
+// session's unit would let the spelling decide the colour of that bar.
+check(
+  rowOf(metricRows, 'gm').delta?.tone === 'bad',
+  'gm: a 23 mm deficit is bad in metric',
+  String(rowOf(metricRows, 'gm').delta?.tone),
+)
+check(
+  rowOf(imperialRows, 'gm').delta?.tone === 'bad',
+  'gm: the same 23 mm deficit is still bad in imperial - the tone follows the raw value',
+  String(rowOf(imperialRows, 'gm').delta?.tone),
+)
+
+// AN ANGLE row is never converted: a trim and a vanishing angle are degrees in
+// every system, and the two are the whole content of their rows.
+for (const key of ['trim', 'avs'] as const) {
+  const m = rowOf(metricRows, key)
+  const i = rowOf(imperialRows, key)
+  check(m.a.text === i.a.text, `${key}: the same text in both systems`, `${m.a.text} / ${i.a.text}`)
+  check(
+    i.delta?.unit === '°',
+    `${key}: the imperial delta keeps its degree label`,
+    i.delta?.unit ?? '',
+  )
+  check(i.a.text.endsWith('°'), `${key}: and it still ends in a degree sign`, i.a.text)
+}
+check(
+  rowOf(imperialRows, 'trim').a.text === '+1.2°',
+  'trim: signed degrees, unconverted',
+  rowOf(imperialRows, 'trim').a.text,
+)
+check(
+  rowOf(imperialRows, 'avs').a.text === '24.2°',
+  'avs: unsigned degrees, unconverted',
+  rowOf(imperialRows, 'avs').a.text,
+)
+
+// THE RAW VALUES NEVER MOVE. The bars are scaled from them, so a spelling that
+// reached them would silently rescale both bars of the row.
+for (const key of ['draft', 'gm', 'trim', 'avs', 'lwl'] as const) {
+  const m = rowOf(metricRows, key)
+  const i = rowOf(imperialRows, key)
+  check(
+    m.a.value === i.a.value && m.b.value === i.b.value && m.delta?.value === i.delta?.value,
+    `${key}: the raw values the bars are scaled from are identical in both systems`,
+    `${String(m.a.value)}/${String(i.a.value)} ${String(m.b.value)}/${String(i.b.value)} ${String(m.delta?.value)}/${String(i.delta?.value)}`,
+  )
+}
+
+// The verdict names its quantities through the readout helpers, so the same
+// comparison reads in the session's own unit - and its lead never moves,
+// because it is a name rather than a number.
+const metricVerdict = differenceVerdict(staleResult, liveResult, 'metric')
+const imperialVerdict = differenceVerdict(staleResult, liveResult, 'imperial')
+check(
+  metricVerdict?.lead === 'B floats stiffer.',
+  'verdict: metric names the stiffer hull',
+  metricVerdict?.lead ?? '',
+)
+check(
+  imperialVerdict?.lead === 'B floats stiffer.',
+  'verdict: the lead never moves - it is a name, not a number',
+  imperialVerdict?.lead ?? '',
+)
+check(
+  metricVerdict?.body ===
+    '23 mm more initial stability, but B sits 8 mm deeper — B carries 5 kg more',
+  'verdict: the metric body reads mm and kg',
+  metricVerdict?.body ?? '',
+)
+check(
+  imperialVerdict?.body ===
+    '0.9 in more initial stability, but B sits 0.3 in deeper — B carries 11 lb more',
+  'verdict: the imperial body reads the same clauses in inches and pounds',
+  imperialVerdict?.body ?? '',
+)
+
+// The threshold is judged on METRIC, so a difference too small to carry a
+// clause cannot gain one by being printed bigger. 0.4 kg is below SIGNIFICANT
+// and prints as 0.9 lb - above it - so a threshold judged in the session's own
+// unit would hand this near-twin a load clause in an imperial session only.
+const nearTwin = { ...staleResult, displacementKg: 74.6 } as unknown as TrimSolveResult
+for (const units of ['metric', 'imperial'] as const) {
+  const v = differenceVerdict(nearTwin, staleResult, units)
+  check(
+    v?.lead === 'Both float about alike.' && v.body === '',
+    `the 0.4 kg load difference carries no clause in a ${units} session - SIGNIFICANT is judged on the raw kg`,
+    `${v?.lead ?? ''} / ${v?.body ?? ''}`,
+  )
+}
+
+// The unit system is the last parameter and defaults to metric: the specs, the
+// solver and the published baseline are all metric, so a caller with no
+// session to name gets metric rather than nothing.
+check(
+  JSON.stringify(differenceRows(staleResult, liveResult)) === JSON.stringify(metricRows),
+  'differenceRows with no unit system is the metric fold',
+)
+check(
+  differenceVerdict(staleResult, liveResult)?.body === metricVerdict?.body,
+  'differenceVerdict with no unit system is the metric fold',
+)
+
+// One-sided: a delta would mean nothing with one side missing, and that cell
+// reads an em dash rather than a zero - the same dash `avsCellText` uses for
+// an unsampled curve, because "there is no answer here" and "the difference is
+// zero" are different claims.
+for (const row of differenceRows(staleResult, null, 'imperial')) {
+  check(
+    row.delta === null && row.b.text === '\u2014',
+    `${row.key}: one side missing - no delta and no zero`,
+    `${String(row.delta)} / ${JSON.stringify(row.b.text)}`,
+  )
+}
 
 console.log(
   failures === 0 ? '\nALL DISPLAY CHECKS PASSED' : `\n${failures} DISPLAY CHECK(S) FAILED`,

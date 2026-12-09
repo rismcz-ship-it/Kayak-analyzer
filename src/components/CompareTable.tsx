@@ -2,6 +2,9 @@ import { avsCellText, type SlotInputs } from '../lib/compare'
 import { fmt, signed } from '../lib/format'
 import { type GzMarks, gzMarks } from '../lib/gz-marks'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import type { UnitSystem } from '../lib/settings'
+import { lengthMmTo, massKgTo } from '../lib/units'
+import { useUnits } from './UnitsProvider'
 import { SLOT_COLORS } from './Viewer3D'
 
 /**
@@ -57,6 +60,22 @@ interface Section {
 }
 
 /**
+ * What the rows need from the session: the two formatters that convert, the
+ * system they are bound to, and the two labels the signed deltas append.
+ *
+ * Passed into `buildSections` rather than read off a hook there, so the rows
+ * stay a pure function of their arguments — and so a row's number and its
+ * label are spelled by one source, exactly as `useUnits` guarantees above it.
+ */
+interface RowUnits {
+  units: UnitSystem
+  lengthMm: (v: number, digits?: number) => string
+  massKg: (v: number, digits?: number) => string
+  lengthUnit: string
+  massUnit: string
+}
+
+/**
  * The rows of the table, in the order `ResultsPanel` reads a single result:
  * equilibrium, form, stability.
  *
@@ -73,6 +92,12 @@ interface Section {
  * draft row is. `Waterline Z` is a height above each hull's own keel, and two
  * keels are not one datum.
  *
+ * One row is NOT a reading of a result: `Water` states the conditions each
+ * column's DISPLAYED answer was solved in, read from that column's `inputs`.
+ * Two runs of one hull in two waters are two different answers - a denser
+ * water floats the same mass shallower - so the draft beside a "Fresh" cell
+ * is a fresh-water draft, and beside a "Salt" one it is not.
+ *
  * A slot with no run yet is a NULL column, not a missing section: the Compare
  * slots compute on their own (a hull that is loaded solves itself), so a single
  * hull's numbers are worth reading while the other slot is still empty - its
@@ -84,8 +109,13 @@ function buildSections(
   b: TrimSolveResult | null,
   aMarks: GzMarks | null,
   bMarks: GzMarks | null,
+  aInputs: SlotInputs | null,
+  bInputs: SlotInputs | null,
+  u: RowUnits,
 ) {
   const EMPTY = '—'
+  // A row whose unit NEVER converts: degrees, and the dimensionless
+  // coefficients. These are spelled straight from `fmt`, exactly as before.
   const metric = (label: string, pick: (r: TrimSolveResult) => number, unit = '', digits = 1) => ({
     label,
     a: a === null ? EMPTY : `${fmt(pick(a), digits)}${unit}`,
@@ -93,12 +123,37 @@ function buildSections(
     delta: a === null || b === null ? null : `${signed(pick(a) - pick(b), digits)}${unit}`,
   })
 
+  // A row whose unit follows the session. The number and its label are spelled
+  // by the session's own formatter, so a row cannot print a metric figure under
+  // an imperial label; the delta's sign is `signed`'s over the CONVERTED
+  // difference, so a direction never depends on the unit system.
+  const lengthRow = (label: string, pick: (r: TrimSolveResult) => number, digits = 1) => ({
+    label,
+    a: a === null ? EMPTY : u.lengthMm(pick(a), digits),
+    b: b === null ? EMPTY : u.lengthMm(pick(b), digits),
+    delta:
+      a === null || b === null
+        ? null
+        : `${signed(lengthMmTo(pick(a) - pick(b), u.units), digits)} ${u.lengthUnit}`,
+  })
+  const massRow = (label: string, pick: (r: TrimSolveResult) => number, digits = 1) => ({
+    label,
+    a: a === null ? EMPTY : u.massKg(pick(a), digits),
+    b: b === null ? EMPTY : u.massKg(pick(b), digits),
+    delta:
+      a === null || b === null
+        ? null
+        : `${signed(massKgTo(pick(a) - pick(b), u.units), digits)} ${u.massUnit}`,
+  })
+
   const gzRow: MetricRow = {
     label: 'GZ peak',
-    a: aMarks?.gzMax ? `${fmt(aMarks.gzMax.GZ)} mm @ ${fmt(aMarks.gzMax.heelDeg)}°` : EMPTY,
-    b: bMarks?.gzMax ? `${fmt(bMarks.gzMax.GZ)} mm @ ${fmt(bMarks.gzMax.heelDeg)}°` : EMPTY,
+    a: aMarks?.gzMax ? `${u.lengthMm(aMarks.gzMax.GZ)} @ ${fmt(aMarks.gzMax.heelDeg)}°` : EMPTY,
+    b: bMarks?.gzMax ? `${u.lengthMm(bMarks.gzMax.GZ)} @ ${fmt(bMarks.gzMax.heelDeg)}°` : EMPTY,
     delta:
-      aMarks?.gzMax && bMarks?.gzMax ? `${signed(aMarks.gzMax.GZ - bMarks.gzMax.GZ)} mm` : null,
+      aMarks?.gzMax && bMarks?.gzMax
+        ? `${signed(lengthMmTo(aMarks.gzMax.GZ - bMarks.gzMax.GZ, u.units))} ${u.lengthUnit}`
+        : null,
   }
 
   const avsRow: MetricRow = {
@@ -128,26 +183,47 @@ function buildSections(
     delta: null,
   }
 
+  // The one CONDITIONS row: the water each column's displayed answer was
+  // solved in. It reads the column's `inputs` — the conditions the DISPLAYED
+  // result answers to, exactly as `CompareColumn` documents — so a live slot
+  // and a picked record both state the water their own numbers float in. It
+  // never converts: fresh/salt is a KIND, spelled the same in every system,
+  // and a denser water floats the same mass shallower, so a delta is the word
+  // "differs" rather than a signed number.
+  const waterCell = (inputs: SlotInputs | null): string =>
+    inputs === null ? EMPTY : inputs.water === 'salt' ? 'Salt' : 'Fresh'
+  const waterRow: MetricRow = {
+    label: 'Water',
+    a: waterCell(aInputs),
+    b: waterCell(bInputs),
+    delta:
+      aInputs === null || bInputs === null || aInputs.water === bInputs.water ? null : 'differs',
+  }
+
   const sections: Section[] = [
     {
       title: 'Equilibrium',
       rows: [
-        metric('Draft (center)', (r) => r.draftMm, ' mm'),
+        lengthRow('Draft (center)', (r) => r.draftMm),
+        // Trim is an angle in both systems: never converted.
         metric('Trim', (r) => r.trimDeg, '°', 2),
-        metric('Displacement', (r) => r.displacementKg, ' kg'),
-        metric('Waterline length (LWL)', (r) => r.LWL, ' mm'),
-        metric('Waterline beam (BWL)', (r) => r.BWL, ' mm'),
-        metric('LCG X', (r) => r.lcg.x, ' mm'),
-        metric('LCB X', (r) => r.lcb.x, ' mm'),
-        metric('LCB–LCG offset', (r) => r.lcbLcgOffsetMm, ' mm'),
-        metric('Bow freeboard', (r) => r.bowFreeboardMm, ' mm'),
-        metric('Stern freeboard', (r) => r.sternFreeboardMm, ' mm'),
+        massRow('Displacement', (r) => r.displacementKg),
+        waterRow,
+        lengthRow('Waterline length (LWL)', (r) => r.LWL),
+        lengthRow('Waterline beam (BWL)', (r) => r.BWL),
+        lengthRow('LCG X', (r) => r.lcg.x),
+        lengthRow('LCB X', (r) => r.lcb.x),
+        lengthRow('LCB–LCG offset', (r) => r.lcbLcgOffsetMm),
+        lengthRow('Bow freeboard', (r) => r.bowFreeboardMm),
+        lengthRow('Stern freeboard', (r) => r.sternFreeboardMm),
         convergedRow,
       ],
     },
     {
       title: 'Form Coefficients',
       rows: [
+        // Dimensionless ratios, and tonnes per centimetre immersion is not a
+        // US-customary figure: none of these converts.
         metric('Block Coeff (Cb)', (r) => r.Cb, '', 4),
         metric('Prismatic Coeff (Cp)', (r) => r.Cp, '', 4),
         metric('Midship Coeff (Cm)', (r) => r.Cm, '', 4),
@@ -158,11 +234,11 @@ function buildSections(
     {
       title: 'Stability',
       rows: [
-        metric('KB (Keel→Buoyancy)', (r) => r.KB, ' mm'),
-        metric('BM (Metacentric radius)', (r) => r.BM, ' mm'),
-        metric('KM (Keel→Metacenter)', (r) => r.KM, ' mm'),
-        metric('KG (Keel→Gravity)', (r) => r.kgMm, ' mm'),
-        metric('Initial stability (GM)', (r) => r.GM, ' mm'),
+        lengthRow('KB (Keel→Buoyancy)', (r) => r.KB),
+        lengthRow('BM (Metacentric radius)', (r) => r.BM),
+        lengthRow('KM (Keel→Metacenter)', (r) => r.KM),
+        lengthRow('KG (Keel→Gravity)', (r) => r.kgMm),
+        lengthRow('Initial stability (GM)', (r) => r.GM),
         gzRow,
         avsRow,
       ],
@@ -187,7 +263,18 @@ export default function CompareTable({ a, b }: CompareTableProps) {
   const aMarks = a.result ? gzMarks(a.result.gzCurve) : null
   const bMarks = b.result ? gzMarks(b.result.gzCurve) : null
   const any = a.result !== null || b.result !== null
-  const sections = any ? buildSections(a.result, b.result, aMarks, bMarks) : []
+  const { units, lengthMm, massKg } = useUnits()
+  // The two labels the signed deltas need, beside the numbers they belong to.
+  const u: RowUnits = {
+    units,
+    lengthMm,
+    massKg,
+    lengthUnit: units === 'imperial' ? 'in' : 'mm',
+    massUnit: units === 'imperial' ? 'lb' : 'kg',
+  }
+  const sections = any
+    ? buildSections(a.result, b.result, aMarks, bMarks, a.inputs, b.inputs, u)
+    : []
 
   return (
     <table className="w-full border-collapse">

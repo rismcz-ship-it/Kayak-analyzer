@@ -1,0 +1,277 @@
+/**
+ * The host seam: the only module in the app that knows it can run somewhere
+ * other than a browser tab.
+ *
+ * Two things used to be done with browser globals and are now done through this
+ * module, each behind the same detection so the web build keeps working
+ * unchanged:
+ *
+ * 1. **Picking and reading an STL.** On the desktop that is a native file dialog
+ *    (`@tauri-apps/plugin-dialog`) plus a `fs::read` in the Rust shell
+ *    (`src-tauri/src/main.rs`); in a browser tab it stays the hidden
+ *    `<input type="file">` the app has always had. Only `pickStl` lives here —
+ *    the parse pipeline (hashing, orientation, stats) is the component's and is
+ *    shared by both paths. `pickModelsFolder` sits beside it: the native
+ *    DIRECTORY dialog the Settings page's "Browse" opens, answering a path
+ *    string (no reading, no parsing, nothing else).
+ * 2. **Settings storage.** On the desktop that is one JSON blob in
+ *    `%APPDATA%\com.kayak.analyzer\settings.json`, written through the shell's
+ *    `write_settings`; in a browser tab it is `localStorage` exactly as before.
+ *
+ * The seam is deliberately NOT an abstraction over "files": it exposes the two
+ * operations the app actually performs, so there is no capability to keep in
+ * sync and nothing here needs a mock to be understood. `verify-host.ts` drives
+ * the settings store against an injected transport, which is all of its logic
+ * that is not the browser/Tauri branch.
+ *
+ * One rule holds the storage side together: the app reads through
+ * `StorageReader`/`StorageWriter` exactly as it did with `localStorage`, so the
+ * keys and their validation stay where their suites already reach them
+ * (`lib/inputs.ts`, `lib/compare.ts`). This module only changes WHERE the
+ * strings go.
+ */
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import type { StorageReader } from './inputs'
+
+/** True inside the Tauri shell, false in a browser tab (`npm run dev` still works). */
+export function isDesktop(): boolean {
+  return isTauri()
+}
+
+/** A picked STL: enough to gate on, and the path the bytes are then read from. */
+export interface StlPick {
+  name: string
+  sizeBytes: number
+  path: string
+}
+
+/**
+ * Native "open an STL" dialog. Null when the user cancels, which is not an
+ * error: the caller simply does nothing, as a cancelled `<input type="file">`
+ * never did.
+ *
+ * `modelsPath` is the Settings page's models folder, handed to the dialog as
+ * its `defaultPath` so the picker opens where the user keeps hulls. It is
+ * passed only when non-empty: an empty string is not a path, and a dialog
+ * given one resolves nothing sensible, so the no-argument call's options stay
+ * byte-identical to what they have always been.
+ */
+export async function pickStl(modelsPath = ''): Promise<StlPick | null> {
+  if (!isDesktop()) return null
+  const path = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'STL', extensions: ['stl'] }],
+    title: 'Open a kayak STL',
+    ...(modelsPath === '' ? {} : { defaultPath: modelsPath }),
+  })
+  // `multiple: false` above, so a real pick is one path string. The array and
+  // null spellings are dismissed rather than cast away, so a plugin change
+  // cannot silently hand the app an array where it expects a path.
+  if (typeof path !== 'string') return null
+  const meta = await invoke<{ name: string; size_bytes: number; path: string }>('stl_meta', {
+    path,
+  })
+  return { name: meta.name, sizeBytes: meta.size_bytes, path: meta.path }
+}
+
+/**
+ * Native "choose a folder" dialog, answering the folder's path — the Settings
+ * page's Models folder, which is nothing but the STL dialog's start folder.
+ *
+ * Null when the user cancels, on the same rule as `pickStl`: a dismissed dialog
+ * is not an error and not a new setting. There is deliberately no reading and
+ * no listing here; the app stores the path and hands it to `pickStl`.
+ */
+export async function pickModelsFolder(): Promise<string | null> {
+  if (!isDesktop()) return null
+  const path = await openDialog({
+    directory: true,
+    title: 'Choose the folder your models live in',
+  })
+  // `directory: true` answers one path string, or null for a cancel. The array
+  // and the empty-string spellings are dismissed rather than cast away, for the
+  // same reason `pickStl` dismisses them.
+  if (typeof path !== 'string' || path === '') return null
+  return path
+}
+
+/**
+ * The picked file's raw bytes, as an `ArrayBuffer` — the same shape
+ * `File.arrayBuffer()` gives the browser path, so both feed one parse function.
+ */
+export async function readStlBytes(path: string): Promise<ArrayBuffer> {
+  const bytes = await invoke<ArrayBuffer>('read_stl_bytes', { path })
+  return bytes
+}
+
+// ---------------------------------------------------------------------------
+// Settings storage
+// ---------------------------------------------------------------------------
+
+/**
+ * The read and write the app's storage modules need, and no more.
+ *
+ * `read` is `inputs.ts`'s own `StorageReader` - the shape
+ * `localStorage.getItem` satisfied there before the port - imported rather than
+ * re-declared, so the store is typed against the very contract the modules that
+ * consume it already publish.
+ *
+ * `write` is a `StorageWriter` (a `(key, value) => void` accepts any return
+ * type, so `writeRoster` and the settings write-through take it unchanged) PLUS
+ * the promise that settles once this write has reached the transport. That
+ * promise is the whole point of it: the storage behind the store is
+ * asynchronous now, so the caller that needs to know the outcome cannot catch
+ * it.
+ */
+
+export interface SettingsStore {
+  read: StorageReader
+  write: (key: string, value: string) => Promise<void>
+}
+
+/** Where the strings actually live: a whole-bag read and a whole-bag write. */
+export interface SettingsTransport {
+  read: () => Promise<Record<string, string>>
+  write: (bag: Record<string, string>) => Promise<void>
+}
+
+/**
+ * What the app reports when a settings write fails, with the KEY that was being
+ * written - the key is what lets the caller tell the two write sites apart: a
+ * refused Compare write is classified into the roster banner by the code that
+ * knows the roster, and any other key is the general "settings never reached
+ * disk" warning.
+ */
+export type WriteFailure = (key: string, cause: string) => void
+
+/**
+ * A synchronous key/value store over an asynchronous whole-bag transport.
+ *
+ * The read side is HYDRATED before the app renders anything: the settings bag,
+ * the roster and the home form's seed all read through it in state initialisers,
+ * and returning defaults until a disk read resolved would boot the app with the
+ * wrong conditions and then change them under the user. So `App.tsx` awaits
+ * this before mounting the shell.
+ *
+ * The write side is write-through: the bag is updated in memory immediately and
+ * the transport is scheduled right behind it. It never THROWS - the transport
+ * is asynchronous, so there is nobody left on the stack to catch it by the time
+ * it settles - so a caller that needs to know the outcome takes the promise
+ * `write` returns, and a caller that does not care simply ignores it (the
+ * rejection is already handled, so it is not an unhandled rejection). The
+ * `onFailure` report is the other half: it is how the app finds out about a
+ * write NOBODY AWAITED.
+ *
+ * Writes are serialised through ONE promise chain, and the chain's shape is the
+ * whole trick: each write appends exactly one link to the tail it can currently
+ * see, and that link both performs the write and handles its own failure, so it
+ * always resolves. There is no separate catch step to reassign `queue`, hence
+ * nothing a failing link's handler can orphan: a write issued after a failure,
+ * or from inside a failure handler itself, still joins the same chain in write
+ * order. The earlier design caught the rejection on the OUTSIDE and reset
+ * `queue` there, which dropped every link appended meanwhile onto a fresh
+ * chain - two overlapping transports, and the older bag landing last.
+ */
+export async function createStore(
+  transport: SettingsTransport,
+  onFailure?: WriteFailure,
+): Promise<SettingsStore> {
+  let bag = await transport.read()
+  let queue: Promise<void> = Promise.resolve()
+
+  const write = (key: string, value: string): Promise<void> => {
+    bag = { ...bag, [key]: value }
+    // The whole bag, snapshotted now: a later write in this same tick builds
+    // its own, larger snapshot, so the transport sees the writes in order and
+    // the last one carries everything.
+    const next = { ...bag }
+    const settled = queue.then(() => transport.write(next))
+    // The chain's own continuation, on a COPY: `settled`'s rejection is reported
+    // below and marked handled here, and the next link still runs after a
+    // failure. The bag in memory is NOT rolled back - the app is working from
+    // it, and this is what tells the user it never reached disk.
+    queue = settled.catch(() => {})
+    settled.catch((err: unknown) => {
+      const cause = err instanceof Error ? err.message : String(err)
+      onFailure?.(key, cause)
+    })
+    return settled
+  }
+
+  const read = (key: string): string | null => bag[key] ?? null
+  return { read, write }
+}
+
+/** The browser tab's own store: `localStorage`, unchanged. */
+export function localTransport(): SettingsTransport {
+  return {
+    read: async () => {
+      const bag: Record<string, string> = {}
+      try {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i)
+          if (key === null) continue
+          const value = localStorage.getItem(key)
+          if (value !== null) bag[key] = value
+        }
+      } catch {
+        // Private mode, a disabled storage API: an empty bag is a first run.
+      }
+      return bag
+    },
+    write: async (bag) => {
+      // A faithful `setItem` mirror, so a browser tab's own refusal REACHES the
+      // caller: `localStorage.setItem` throws on a full quota and on a disabled
+      // API, and `App.tsx` classifies that throw into the roster banner — the
+      // one thing the port had to keep working. Swallowing it here would make a
+      // tab's storage failure invisible again. (Keys are written in insertion
+      // order and one throw abandons the rest, which is exactly what a bare
+      // `localStorage.setItem` call did before the port.)
+      for (const [key, value] of Object.entries(bag)) {
+        localStorage.setItem(key, value)
+      }
+    },
+  }
+}
+
+/** The desktop's store: one JSON blob behind the shell's two fs commands. */
+export function diskTransport(): SettingsTransport {
+  return {
+    read: async () => {
+      try {
+        const text = await invoke<string | null>('read_settings')
+        if (text === null) return {}
+        const parsed: unknown = JSON.parse(text)
+        // An array is `typeof 'object'` and not null, so it needs its own
+        // dismissal: a `["x"]`-shaped corrupted file must not expose "0" as a
+        // storage key.
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+        return parsed as Record<string, string>
+      } catch {
+        // No shell, a hand-corrupted file: treat it as a first run rather than
+        // refusing to boot, exactly as a throwing `localStorage` was.
+        return {}
+      }
+    },
+    write: async (bag) => {
+      await invoke('write_settings', { json: JSON.stringify(bag) })
+    },
+  }
+}
+
+/**
+ * The store the app boots with. Awaited before the shell mounts so the first
+ * render already reads the user's own inputs and roster.
+ *
+ * It NEVER REJECTS, and `App.tsx`'s boot has no fallback because of it: both
+ * transports guard their own read (an unreadable bag is a first run) and
+ * `isTauri()` only reads a boolean. A transport that throws outside its own
+ * guard would hang the boot on "Loading settings" - that is the one invariant
+ * to keep when adding a third transport.
+ */
+export async function loadSettingsStore(onFailure?: WriteFailure): Promise<SettingsStore> {
+  const transport = isDesktop() ? diskTransport() : localTransport()
+  return createStore(transport, onFailure)
+}

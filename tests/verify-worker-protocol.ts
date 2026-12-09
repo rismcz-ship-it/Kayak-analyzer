@@ -76,18 +76,43 @@ const REQUEST: SolveRequest = {
   fixedHeelDeg: 4,
   maxTrimDeg: 4.5,
   trimStepDeg: 0.1,
+  water: 'fresh',
 }
 
 // --- 1. the request buffer survives the run untouched ------------------------
 //
 // The client solves nothing: it hands the worker a transfer and the transferred
 // buffer is the worker's own. This the end-to-end property that whatever happens
-// inside the solve, the array it was given still reads the same afterwards —
+// inside the solve, the array it was given still reads the same afterwards -
 // measured on the raw bytes, so any re-write counts. solveTrim is documented to
 // copy before it pitches (hydrostatics.ts, beside the cheap sweep); if that ever
 // stops being true, this check is what fails, and the fix belongs in the worker.
 
 console.log('=== 1. the request buffer is not mutated ===')
+
+// The request's KEY SET is the protocol: every caller posts a SolveRequest and
+// the worker forwards exactly that shape. Water joined it as a CONDITION in its
+// own right (a record solved in salt is a different answer), so the set is
+// eight keys, named - a ninth would mean a caller is spreading extra fields in.
+const REQUEST_KEYS = [
+  'fixedHeelDeg',
+  'kgMm',
+  'maxTrimDeg',
+  'positions',
+  'targetKg',
+  'targetLcgPercentFromBow',
+  'trimStepDeg',
+  'water',
+].sort()
+const keysEqual = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((k, i) => k === b[i])
+check(
+  'the request carries exactly the eight documented keys',
+  keysEqual(Object.keys(REQUEST).sort(), REQUEST_KEYS),
+  Object.keys(REQUEST).sort().join(','),
+)
+check('the request names its water', REQUEST.water === 'fresh', String(REQUEST.water))
+
 const before = positions.slice()
 const messages: WorkerMessage[] = []
 const angleMessages: Extract<WorkerMessage, { type: 'angle' }>[] = []
@@ -199,6 +224,37 @@ if (workerResult?.ok) {
   )
 } else {
   check('the happy path returns ok: true', false, `got ${JSON.stringify(workerResult)}`)
+}
+
+// Water is a CONDITION, so the same parity must hold in salt water: the worker
+// must forward the request's water kind to the one density mapping rather than
+// add arithmetic of its own. 1025 is the sea-water density, spelled out here on
+// purpose so this check and the density table pin each other.
+const saltMessages: WorkerMessage[] = []
+await handleSolveRequest({ ...REQUEST, water: 'salt' }, (msg) => saltMessages.push(msg))
+const saltWorkerResult = saltMessages.filter((m) => m.type === 'result')[0]
+const saltDirect = solveTrim(positions, REQUEST.targetKg, {
+  targetLcgPercentFromBow: REQUEST.targetLcgPercentFromBow,
+  kgMm: REQUEST.kgMm,
+  fixedHeelDeg: REQUEST.fixedHeelDeg,
+  maxTrimDeg: REQUEST.maxTrimDeg,
+  trimStepDeg: REQUEST.trimStepDeg,
+  waterDensityKgM3: 1025,
+})
+if (saltWorkerResult?.ok) {
+  const r = saltWorkerResult.result
+  check(
+    'the salt worker result is the direct salt solve, exactly',
+    JSON.stringify(r) === JSON.stringify(saltDirect),
+    `trim ${r.trimDeg} vs ${saltDirect.trimDeg}, displacement ${r.displacementKg} vs ${saltDirect.displacementKg} kg`,
+  )
+  check(
+    'salt really is a different answer (not a no-op)',
+    r.displacementKg !== direct.displacementKg || r.trimDeg !== direct.trimDeg,
+    `salt displacement ${r.displacementKg} kg vs fresh ${direct.displacementKg} kg`,
+  )
+} else {
+  check('the salt solve returns ok: true', false, `got ${JSON.stringify(saltWorkerResult)}`)
 }
 
 // --- 4. the error path -------------------------------------------------------

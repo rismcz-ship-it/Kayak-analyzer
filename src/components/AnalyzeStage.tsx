@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { fmt } from '../lib/format'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh, type UploadHandle } from './Upload'
 import Viewer3D from './Viewer3D'
 
@@ -10,6 +10,12 @@ interface AnalyzeStageProps {
   /** Applied heel for the viewer: the slider value only when the toggle is on. */
   heelDeg: number
   onLoaded: (mesh: LoadedMesh) => void
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default, which is what the no-argument
+   * `pickStl` gives.
+   */
+  modelsPath?: string
 }
 
 /**
@@ -20,13 +26,20 @@ interface AnalyzeStageProps {
  * — name, extents, watertight verdict — and the one action that changes it.
  * Everything numeric that the solver produces lives in the right panel.
  */
-export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: AnalyzeStageProps) {
+export default function AnalyzeStage({
+  mesh,
+  result,
+  heelDeg,
+  onLoaded,
+  modelsPath,
+}: AnalyzeStageProps) {
   const uploadRef = useRef<UploadHandle | null>(null)
   const [replace, setReplace] = useState<{ busy: boolean; error: string | null }>({
     busy: false,
     error: null,
   })
   const s = mesh?.stats
+  const { lengthMm, volumeLiters } = useUnits()
 
   return (
     <section className="flex h-[45vh] min-h-0 flex-none flex-col overflow-hidden lg:h-auto lg:flex-1">
@@ -44,7 +57,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
           />
         ) : (
           <div className="stage-grid flex h-full items-center justify-center bg-page">
-            <Upload onLoaded={onLoaded} />
+            <Upload onLoaded={onLoaded} modelsPath={modelsPath} />
           </div>
         )}
       </div>
@@ -56,7 +69,8 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
               {mesh.fileName}
             </span>
             <span className="hidden shrink-0 sm:inline">
-              {fmt(s.bounds.size.x)} × {fmt(s.bounds.size.y)} × {fmt(s.bounds.size.z)} mm
+              {lengthMm(s.bounds.size.x)} × {lengthMm(s.bounds.size.y)} ×{' '}
+              {lengthMm(s.bounds.size.z)}
             </span>
             {/*
               The hull's own volume, beside the dimensions that describe it -
@@ -65,7 +79,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
               not the water it displaces at the solved draft (that is the
               target weight by definition, 1 kg being 1 L).
             */}
-            <span className="hidden shrink-0 sm:inline">{fmt(s.volumeLiters)} L</span>
+            <span className="hidden shrink-0 sm:inline">{volumeLiters(s.volumeLiters)}</span>
             {s.watertight.watertight ? (
               <span className="inline-flex shrink-0 items-center gap-1.5">
                 <i className="h-1.5 w-1.5 rounded-full bg-good" />
@@ -95,7 +109,13 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
             >
               Replace STL
             </button>
-            <Upload ref={uploadRef} onLoaded={onLoaded} variant="hidden" onStatus={setReplace} />
+            <Upload
+              ref={uploadRef}
+              onLoaded={onLoaded}
+              modelsPath={modelsPath}
+              variant="hidden"
+              onStatus={setReplace}
+            />
           </>
         ) : (
           <span>No model loaded</span>

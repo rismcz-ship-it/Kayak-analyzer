@@ -12,7 +12,7 @@
 // contract is the part of this task that can be wrong in a way no browser
 // check catches cheaply. The wiring at the bottom is the browser half.
 
-import type { TrimSolveResult } from './hydrostatics'
+import type { TrimSolveResult, WaterKind } from './hydrostatics'
 import { solveInFleet } from './solver-fleet'
 
 export type SolveRequest = {
@@ -23,6 +23,19 @@ export type SolveRequest = {
   fixedHeelDeg: number
   maxTrimDeg: number
   trimStepDeg: number
+  /**
+   * The water the hull floats in - a CONDITION, not a display preference: a
+   * denser water floats the same mass shallower, so a run solved in salt is a
+   * different answer from the same run in fresh even at identical numbers.
+   *
+   * It crosses as the KIND, never as a density: `solveInFleet` maps it to
+   * kg/m^3 through `WATER_DENSITY_KG_PER_M3` once, before any worker sees it,
+   * and `mm3PerKgFor` in `hydrostatics.ts` turns that density into `mm3PerKg`.
+   * The app's capacity warning reads the same constant for its own litre
+   * ceiling, so a density is never declared a second time in words.
+   * `solveTrim` falls back to fresh water for an absent or unusable value.
+   */
+  water: WaterKind
 }
 
 export type SolveResponse =

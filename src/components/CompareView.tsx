@@ -5,33 +5,22 @@ import {
   compareOverlayCaption,
   conditionsDiffer,
   displayedName,
+  inputsProblem,
+  inputsUsable,
   poseIsForeign,
   type RunRecord,
   recordConditionLabel,
   type SlotInputs,
 } from '../lib/compare'
-import type { TrimSolveResult } from '../lib/hydrostatics'
-import { DEFAULT_KG_MM } from '../lib/hydrostatics'
-import {
-  HEEL_MAX,
-  HEEL_MIN,
-  heelUsable,
-  KG_MAX,
-  KG_MIN,
-  kgUsable,
-  LCG_MAX,
-  LCG_MIN,
-  lcgUsable,
-  WEIGHT_MAX,
-  WEIGHT_MIN,
-  weightUsable,
-} from '../lib/inputs'
+import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
+import type { DefaultConditions, UnitSystem } from '../lib/settings'
 import { SlotSolver } from '../lib/slot-solver'
 import CompareDifference from './CompareDifference'
 import CompareGzChart from './CompareGzChart'
 import CompareStage from './CompareStage'
 import CompareTable, { type CompareColumn } from './CompareTable'
 import SlotPanel from './SlotPanel'
+import { useUnits } from './UnitsProvider'
 import { type LoadedMesh, rememberMesh } from './Upload'
 import { SLOT_COLORS } from './Viewer3D'
 
@@ -82,6 +71,27 @@ interface CompareViewProps {
    * `rememberMesh`, which also bounds its size.
    */
   meshCache: Map<string, LoadedMesh>
+  /**
+   * The global water setting, for slots that are EMPTY: one following the
+   * setting means a change made while a slot is waiting for its STL is the
+   * water that slot eventually solves at. A slot SHOWING a record keeps the
+   * water its answer came from instead — the record's inputs are a frozen
+   * snapshot, and re-watering them would put a different answer's pose over
+   * them. One rule for both, stated here rather than at each call site.
+   */
+  water: WaterKind
+  /**
+   * The Settings page's default conditions, for slots that are EMPTY: an empty
+   * slot is seeded from the same bag the home form is, so a change made in
+   * Settings applies to the next slot created rather than to a fresh page's
+   * first boot. A slot SHOWING a record keeps that record's own numbers.
+   */
+  defaults: DefaultConditions
+  /**
+   * The Settings page's models folder, handed to each panel's native STL
+   * dialog as its start folder. Empty means the system default.
+   */
+  modelsPath?: string
 }
 
 /** What one slot holds: which record it shows, its mesh, and its own solve. */
@@ -125,13 +135,28 @@ const SOLVE_DEBOUNCE_MS = 300
 /** How long a deleted run can be taken back. */
 const UNDO_WINDOW_MS = 8000
 
-function emptySlot(): SlotState {
+/**
+ * A slot with nothing in it, seeded from ONE constructor so a settings
+ * change and a fresh slot can never disagree.
+ *
+ * The water comes from the caller (the global setting), and the three numbers
+ * from the Settings page's default conditions bag, threaded down from App -
+ * one list of defaults in the app, read where it is set rather than out of a
+ * module constant. Heel is not in that bag: a new slot is upright.
+ */
+function emptySlot(water: WaterKind, defaults: DefaultConditions): SlotState {
   return {
     recordId: null,
     mesh: null,
     // The documented defaults: they only ever surface through a slot that has
     // no record, and no such slot has numbers to solve.
-    inputs: { weightKg: 75, lcgPctLwl: 52, kgMm: DEFAULT_KG_MM, heelDeg: 0 },
+    inputs: {
+      weightKg: defaults.weightKg,
+      lcgPctLwl: defaults.lcgPctLwl,
+      kgMm: defaults.kgMm,
+      heelDeg: 0,
+      water,
+    },
     live: null,
     liveInputs: null,
     solving: false,
@@ -151,16 +176,24 @@ function slotColorHex(index: 0 | 1): string {
 }
 
 /**
- * The form's own gate, reused so a slot can never re-solve at a value the home
- * tab's Calculate button would refuse. The messages are the `parseInputs`
- * strings, so the two surfaces cannot disagree about the rules.
+ * The red line a slot's panel shows, or null while it may solve.
+ *
+ * Derived per render, not stored in the slot: the band quotes a range in the
+ * session's own unit, and a stored copy kept the spelling it was written in
+ * until the next solve ran - the one line in the tab that named the rules and
+ * went stale on a units switch, while the fields beside it re-spelled on the
+ * spot. The gates are read in the same order the flow reads them, so an open
+ * hull names its edge count rather than a field.
+ *
+ * A slot with no STL in memory has no band: its solve effect returns at the
+ * mesh check, nothing is being held back, and the panel's own "no STL is
+ * loaded" note already says the conditions are solved once one is.
  */
-function inputsProblem(inputs: SlotInputs): string | null {
-  if (!weightUsable(inputs.weightKg)) return `Target weight must be ${WEIGHT_MIN}–${WEIGHT_MAX} kg.`
-  if (!lcgUsable(inputs.lcgPctLwl)) return `LCG must be ${LCG_MIN}–${LCG_MAX} %.`
-  if (!kgUsable(inputs.kgMm)) return `KG must be above ${KG_MIN} mm and at most ${KG_MAX} mm.`
-  if (!heelUsable(inputs.heelDeg)) return `Heel must be ${HEEL_MIN}–${HEEL_MAX}°.`
-  return null
+function slotBand(slot: SlotState, units: UnitSystem): string | null {
+  if (slot.mesh === null) return null
+  const { watertight, openEdgeCount } = slot.mesh.stats.watertight
+  if (!watertight) return `${openEdgeCount} open edges - the solver needs a closed hull.`
+  return inputsProblem(slot.inputs, units)
 }
 
 /**
@@ -229,30 +262,35 @@ function useSlotSolve(
   setSlot: Dispatch<SetStateAction<SlotState>>,
   solver: SlotSolver,
 ) {
-  // The four usable inputs, destructured so the effect's captures ARE its
-  // dependency list: depending on `slot.inputs` (a fresh object per edit) or
-  // on the whole object would re-solve on every write, and a progress tick
-  // must never restart the debounce.
+  // The five usable inputs (the water included), destructured so the effect's
+  // captures ARE its dependency list: depending on `slot.inputs` (a fresh
+  // object per edit) or on the whole object would re-solve on every write,
+  // and a progress tick must never restart the debounce.
   const { mesh } = slot
-  const { weightKg, lcgPctLwl, kgMm, heelDeg } = slot.inputs
+  const { weightKg, lcgPctLwl, kgMm, heelDeg, water } = slot.inputs
   useEffect(() => {
     if (!mesh) return
-    const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg }
+    const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg, water }
     // The hull's own gate comes first, exactly as the home flow's does (App
     // checks the open edges before it checks the inputs): an open hull must
-    // not reach solveTrim on this path either. The slot stops and says how
-    // many edges are open, keeping the record's snapshot on screen rather
-    // than a clipped hull the solver could not close.
-    const problem = mesh.stats.watertight.watertight
-      ? inputsProblem(conditions)
-      : `${mesh.stats.watertight.openEdgeCount} open edges — the solver needs a closed hull.`
-    if (problem !== null) {
+    // not reach solveTrim on this path either. The slot stops, keeping the
+    // record's snapshot on screen rather than a clipped hull the solver could
+    // not close.
+    //
+    // Neither gate WRITES a message here. The panel's band is derived per
+    // render from the conditions now on screen (`inputsProblem`, plus the open
+    // -edge count) - a stored copy kept the spelling it was written in until
+    // the next solve ran, so the one line that names the rules was the one
+    // line that went stale on a units switch. `error` belongs to a solve that
+    // actually threw, which is why the stop path clears it: a stale band or a
+    // stale failure message must not outlive the render it described.
+    if (!mesh.stats.watertight.watertight || !inputsUsable(conditions)) {
       setSlot((prev) =>
-        prev.error === problem && prev.live === null && !prev.solving
+        prev.error === null && prev.live === null && prev.liveInputs === null && !prev.solving
           ? prev
           : {
               ...prev,
-              error: problem,
+              error: null,
               live: null,
               liveInputs: null,
               solving: false,
@@ -302,9 +340,13 @@ function useSlotSolve(
       clearTimeout(timer)
       solver.cancel()
     }
-    // The four usable inputs, the mesh identity, and the stable setter and
-    // solver are the whole trigger.
-  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, setSlot, solver])
+    // The usable inputs - water included, so an edit to it re-solves at the
+    // slot's own water - the mesh identity, and the stable setter and solver
+    // are the whole trigger. Nothing else is: the session's units are not a
+    // condition a solve runs at, only a spelling of what is on screen, so a
+    // units change re-spells the panel's own strings and re-derives the band
+    // per render without spending a worker run on it.
+  }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
 export default function CompareView({
@@ -312,6 +354,9 @@ export default function CompareView({
   onAddRecord,
   onDeleteRecord,
   meshCache,
+  water,
+  defaults,
+  modelsPath = '',
 }: CompareViewProps) {
   /**
    * BOTH slots in ONE piece of state, so the stage's "Swap A / B" is a swap
@@ -319,7 +364,10 @@ export default function CompareView({
    * one after the other, and a re-render in between would show the same hull
    * in both slots.
    */
-  const [slots, setSlots] = useState<[SlotState, SlotState]>(() => [emptySlot(), emptySlot()])
+  const [slots, setSlots] = useState<[SlotState, SlotState]>(() => [
+    emptySlot(water, defaults),
+    emptySlot(water, defaults),
+  ])
   const [slotA, slotB] = slots
   // One solver per slot, created once: `SlotSolver` spawns no worker until it
   // solves, so an idle Compare tab costs nothing.
@@ -343,8 +391,42 @@ export default function CompareView({
   // Analyze tab.
   const [tableOpen, setTableOpen] = useState(false)
 
+  // The session's unit, for the three strings that spell a quantity out: a
+  // slot's field labels, the roster's condition labels, and the band a slot's
+  // panel shows when its conditions fall outside the form's gate. It is a
+  // re-spelling throughout - the slot inputs it labels are unit-free (kg / mm /
+  // %), so switching units renames what is on screen and changes nothing it
+  // answers to.
+  const { units } = useUnits()
+
   useSlotSolve(slotA, setSlotA, solvers[0])
   useSlotSolve(slotB, setSlotB, solvers[1])
+
+  /**
+   * An empty slot follows the global water setting.
+   *
+   * A settings change made while a slot is waiting for its STL must be the
+   * water that slot eventually solves at, so the change is written straight
+   * into the slot's inputs — and because `useSlotSolve` names the water in
+   * its own dependency list, the existing debounce-and-re-solve does the
+   * rest, with no new mechanism.
+   *
+   * `recordId === null` is the whole of the rule: a slot SHOWING a record
+   * holds that record's own water (its `pickRecord` copy), and dragging it
+   * onto the new setting would pose a different answer's numbers on a hull
+   * solved elsewhere. An empty slot holds no answer, so there is no stale
+   * flag to raise here — there is nothing on screen to be stale against.
+   */
+  useEffect(() => {
+    setSlots(
+      (prev) =>
+        prev.map((slot) =>
+          slot.recordId === null && slot.inputs.water !== water
+            ? { ...slot, inputs: { ...slot.inputs, water } }
+            : slot,
+        ) as [SlotState, SlotState],
+    )
+  }, [water])
 
   // Unmount retires both in-flight solves. The solve effect's own cleanup does
   // the same on every re-run, so this only covers the whole tab going away;
@@ -429,9 +511,11 @@ export default function CompareView({
   /** Empty a slot completely: its record, its hull and its numbers all go. */
   const clearSlot = useCallback(
     (index: 0 | 1) => {
-      setSlot(index, emptySlot())
+      // Re-seeded through the same constructor, at the current global water:
+      // a cleared slot is an empty slot, and empty slots follow the setting.
+      setSlot(index, emptySlot(water, defaults))
     },
-    [setSlot],
+    [setSlot, water, defaults],
   )
 
   /** Exchange the two slots, hulls and all. */
@@ -465,8 +549,8 @@ export default function CompareView({
   const handleDeleteRecord = (id: string) => {
     const record = roster.find((entry) => entry.id === id) ?? null
     onDeleteRecord(id)
-    if (slotA.recordId === id) setSlotA(emptySlot())
-    if (slotB.recordId === id) setSlotB(emptySlot())
+    if (slotA.recordId === id) setSlotA(emptySlot(water, defaults))
+    if (slotB.recordId === id) setSlotB(emptySlot(water, defaults))
     if (!record) return
     setDeleted(record)
     if (undoTimer.current) clearTimeout(undoTimer.current)
@@ -572,24 +656,28 @@ export default function CompareView({
           <p className="mb-2 text-[11px] font-medium text-ink-3">Conditions</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SlotPanel
-              key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}`}
+              key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}#${units}`}
               label="A"
               slot={slotA}
+              band={slotBand(slotA, units)}
               record={recordA}
               onInputs={(inputs) => editInputs(0, inputs)}
               onMesh={(mesh) => attachMesh(0, mesh)}
               onClearMesh={() => clearMesh(0)}
               onClearSlot={() => clearSlot(0)}
+              modelsPath={modelsPath}
             />
             <SlotPanel
-              key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}`}
+              key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}#${units}`}
               label="B"
               slot={slotB}
+              band={slotBand(slotB, units)}
               record={recordB}
               onInputs={(inputs) => editInputs(1, inputs)}
               onMesh={(mesh) => attachMesh(1, mesh)}
               onClearMesh={() => clearMesh(1)}
               onClearSlot={() => clearSlot(1)}
+              modelsPath={modelsPath}
             />
           </div>
 
@@ -638,7 +726,8 @@ export default function CompareView({
                         >
                           <span className="block truncate text-ink-2">{entry.name}</span>
                           <span className="block truncate font-mono text-[11px] text-ink-3">
-                            {recordConditionLabel(entry.inputs)} · {entry.modelHash.slice(0, 6)}
+                            {recordConditionLabel(entry.inputs, units)} ·{' '}
+                            {entry.modelHash.slice(0, 6)}
                           </span>
                         </span>
                         {([0, 1] as const).map((index) => (
@@ -646,8 +735,8 @@ export default function CompareView({
                             key={index}
                             type="button"
                             onClick={() => pickRecord(index, entry)}
-                            aria-label={`Load ${entry.name} (${recordConditionLabel(entry.inputs)}) into slot ${index === 0 ? 'A' : 'B'}`}
-                            title={`Load ${entry.name} - ${recordConditionLabel(entry.inputs)} - into slot ${index === 0 ? 'A' : 'B'}`}
+                            aria-label={`Load ${entry.name} (${recordConditionLabel(entry.inputs, units)}) into slot ${index === 0 ? 'A' : 'B'}`}
+                            title={`Load ${entry.name} - ${recordConditionLabel(entry.inputs, units)} - into slot ${index === 0 ? 'A' : 'B'}`}
                             className="rounded px-2 py-1 text-[11px] font-bold text-accent-ink"
                             style={{ backgroundColor: slotColorHex(index) }}
                           >
@@ -657,8 +746,8 @@ export default function CompareView({
                         <button
                           type="button"
                           onClick={() => handleDeleteRecord(entry.id)}
-                          aria-label={`Delete ${entry.name} (${recordConditionLabel(entry.inputs)})`}
-                          title={`Delete ${entry.name} - ${recordConditionLabel(entry.inputs)}`}
+                          aria-label={`Delete ${entry.name} (${recordConditionLabel(entry.inputs, units)})`}
+                          title={`Delete ${entry.name} - ${recordConditionLabel(entry.inputs, units)}`}
                           className="rounded px-1 text-ink-3 transition-colors hover:text-bad active:scale-[0.98]"
                         >
                           ✕

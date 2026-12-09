@@ -52,3 +52,11 @@ uploads/
 # reason.
 !tests/**/*.stl
 !fixtures/**/*.stl
+
+# Tauri shell build artifacts. `src-tauri/target` is Cargo's output (Gigabytes,
+# and it already lives under ~/.cargo for the registry); `src-tauri/gen` is
+# generated schema output the CLI rewrites on every dev/build run. The Rust
+# sources, Cargo.toml, Cargo.lock, capabilities, icons and tauri.conf.json are all
+# tracked - they are the app's shell, not its byproducts.
+src-tauri/target/
+src-tauri/gen/

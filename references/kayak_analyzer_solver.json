@@ -17,7 +17,7 @@
     },
     "targets": {
       "type": "object",
-      "required": ["weight_kg", "lcg_pct_lwl", "kg_mm", "heel_deg"],
+      "required": ["weight_kg", "lcg_pct_lwl", "kg_mm", "heel_deg", "water"],
       "properties": {
         "weight_kg": {
           "type": "number",
@@ -42,6 +42,11 @@
           "minimum": -30,
           "maximum": 30,
           "description": "Fixed heel in degrees; + heels the -Y side down. Required: GM and the whole GZ curve depend on it, so a run that does not state its heel cannot be reproduced. The solver's default when a caller omits it is 0 (upright). The app's slider spans ±30."
+        },
+        "water": {
+          "type": "string",
+          "enum": ["fresh", "salt"],
+          "description": "The water the hull floated in, as a KIND rather than a density: density is the solver's business and this record must not carry a second one. Required: a denser water floats the same hull higher, so the draft, the coefficients and the GZ curve are all a different answer in salt, and a run that does not state its water cannot be reproduced. The solver's default when a caller omits it is fresh (1000 kg/m3); salt is 1025 kg/m3."
         }
       }
     },
@@ -82,7 +87,7 @@
         },
         "volume_liters": {
           "type": "number",
-          "description": "Displaced volume in liters; fresh water, so 1 L = 1 kg = 1_000_000 mm3"
+          "description": "Displaced volume in liters; 1 L = 1_000_000 mm3. Its mass follows the water named in targets.water (1 L of fresh water is 1 kg, of salt 1.025), so a run's displacement in kg cannot be read without it"
         },
         "lcb_xyz": {
           "type": "array",

@@ -30,6 +30,7 @@ import type {
   SolveTrimOptions,
   TrimCandidate,
   TrimSolveResult,
+  WaterKind,
 } from '../src/lib/hydrostatics.js'
 import {
   coarseTrimAngles,
@@ -39,6 +40,7 @@ import {
   pickBestTrimAngle,
   prepareSolveContext,
   solveTrim,
+  WATER_DENSITY_KG_PER_M3,
 } from '../src/lib/hydrostatics.js'
 import { solveInFleet } from '../src/lib/solver-fleet.js'
 import type { SolveRequest, WorkerMessage } from '../src/lib/solver-worker.js'
@@ -130,6 +132,7 @@ const REQUEST: SolveRequest = {
   fixedHeelDeg: 4,
   maxTrimDeg: 4.5,
   trimStepDeg: 0.1,
+  water: 'fresh',
 }
 const options: SolveTrimOptions = {
   targetLcgPercentFromBow: REQUEST.targetLcgPercentFromBow,
@@ -366,6 +369,38 @@ check(
   'coordinator returns',
 )
 
+// --- 3b. the same request in salt water --------------------------------------
+//
+// Water is a CONDITION, and the density it implies is mapped in exactly one
+// place: inside `solveInFleet`, from the request's KIND. The proof that there
+// is only one mapping is that the fleet's salt run is bit-identical to a direct
+// `solveTrim` handed the mapped density - the serial path, the parallel frames
+// and the GZ sweep all had to agree for that to hold, so a second mapping
+// anywhere would show up here as a moved double.
+console.log('=== 3b. a salt request equals a direct solve at salt density ===')
+resetFakeWorkers()
+const saltRun = collect()
+const saltFleet = await solveInFleet({ ...REQUEST, water: 'salt' }, saltRun.post)
+const saltDirect = solveTrim(box, REQUEST.targetKg, {
+  ...options,
+  waterDensityKgM3: WATER_DENSITY_KG_PER_M3.salt,
+})
+check(
+  'the salt fleet result is identical to the direct salt solve',
+  saltFleet !== null && asJson(saltFleet) === asJson(saltDirect),
+  `trim ${saltDirect.trimDeg} deg, ${resultDiff(saltFleet, saltDirect)}`,
+)
+check(
+  'the salt fleet result is NOT the fresh one (water moved the answer)',
+  asJson(saltFleet) !== asJson(directResult),
+  `salt displaced volume ${saltFleet?.displacedVolumeMm3} vs fresh ${directResult.displacedVolumeMm3} mm3`,
+)
+check(
+  'salt progress is contiguous 1..total in ladder order',
+  progressIsContiguous(saltRun.messages),
+  `${angleMessagesOf(saltRun.messages).length} messages`,
+)
+
 // --- 5. no Worker global is the serial path ---------------------------------
 console.log('=== 4. no Worker global falls back to the serial path ===')
 resetFakeWorkers()
@@ -429,17 +464,22 @@ console.log(
   `  loaded ${hullPositions.length / 9} triangles, watertight=${checkWatertight(hullPositions).watertight}`,
 )
 
-const realCases: { kg: number; heel: number }[] = [
+const realCases: { kg: number; heel: number; water?: WaterKind }[] = [
   { kg: 75, heel: 0 }, // the published baseline pose
   { kg: 90, heel: 10 },
+  { kg: 90, heel: 0, water: 'salt' }, // the same sitting, in denser water
 ]
-for (const { kg, heel } of realCases) {
+for (const { kg, heel, water = 'fresh' } of realCases) {
   const caseOptions: SolveTrimOptions = {
     targetLcgPercentFromBow: 52,
     kgMm: 280,
     fixedHeelDeg: heel,
     maxTrimDeg: 4.5,
     trimStepDeg: 0.1,
+    // The density the direct solve must run at, mapped once here from the kind
+    // exactly as `solveInFleet` maps it - through the same shared table, so
+    // this comparison cannot quietly pin a stale literal.
+    waterDensityKgM3: WATER_DENSITY_KG_PER_M3[water],
   }
   const caseRequest: SolveRequest = {
     positions: hullPositions,
@@ -449,12 +489,13 @@ for (const { kg, heel } of realCases) {
     fixedHeelDeg: caseOptions.fixedHeelDeg ?? 0,
     maxTrimDeg: caseOptions.maxTrimDeg ?? 4.5,
     trimStepDeg: caseOptions.trimStepDeg ?? 0.1,
+    water,
   }
   resetFakeWorkers()
   const run = collect()
   const fleet = await solveInFleet(caseRequest, run.post)
   const direct = solveTrim(hullPositions, kg, caseOptions)
-  const label = `${kg} kg at ${heel} deg heel`
+  const label = `${kg} kg at ${heel} deg heel${water === 'salt' ? ' in salt water' : ''}`
   check(
     `fleet == solveTrim — ${label}`,
     asJson(fleet) === asJson(direct),
