@@ -22,6 +22,11 @@
 //! it only ever gets a path the user has already chosen. The plugin is still
 //! registered in `run` because that JS call is what drives it.
 
+// GUI subsystem in release, console in dev: without this the shipped app opens a
+// terminal window beside it (and closing that terminal kills the app). The dev
+// build keeps its console on purpose — that is where `tauri dev` prints errors.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

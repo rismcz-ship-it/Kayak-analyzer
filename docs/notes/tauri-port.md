@@ -120,6 +120,14 @@ real `tauri dev` boot (see Open below).
    scaling, and `SendInput`'s absolute normalisation expects *physical* pixels — so every
    click lands at 0.8× the intended point and appears to "miss". DPI awareness must be the
    FIRST call in any click script; only then are screen coordinates comparable.
+7. **A console-subsystem release binary gives the INSTALLED app a terminal window**
+   (2026-12-09, found on the teacher build). It shipped once already: `main.rs` lacked
+   `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, so Windows
+   gave the app a console, and closing that console killed the app. The dev build KEEPS
+   its console on purpose — that is where `tauri dev` prints errors. The tell is the PE
+   header: subsystem 2 = GUI, 3 = console. Read it with
+   `[BitConverter]::ToUInt16($b, [BitConverter]::ToUInt32($b,0x3C)+92)`, and check the
+   INSTALLED copy, not just the bundle output — the installer is the artifact that ships.
 
 ## What is verified (2026-12-02, Richard's machine, real shell)
 
@@ -134,6 +142,8 @@ real `tauri dev` boot (see Open below).
 | Compare tab | rail "Compare" renders both slots and the empty state |
 | Unit tests | all 25 assertion suites chained by `npm test` |
 | Packaged build | `npm run build` exits 0; `dist/assets/fleet-worker-CiZFAytU.js` is emitted **self-contained** (no import/export statements) and both spawn sites (`solver-fleet.ts`, `solver-client.ts`) stay literal |
+| Release bundle built, installed and launched | 2026-12-09: `npm run tauri build` → `bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe` (2.37 MiB) + `bundle/msi/Kayak Analyzer_0.1.0_x64_en-US.msi` (3.37 MiB). Silent NSIS install on Richard's box; the installed exe launches titled "Kayak Analyzer", renders the full UI inside the packaged WebView2 (screenshot verified) and closes cleanly. NOT yet verified: a full solve through the installed binary (native dialog → Calculate → the baseline numbers) — the dev shell verified that 2026-12-02 and the shipped binary shares its Rust and its dist, so the teacher walkthrough doubles as that check |
+| Console-free launch (the teacher build) | 2026-12-09, found on the first shipped installer: the release binary was **console-subsystem**, so Windows opened a terminal window beside the app and closing that terminal closed the app. Fixed in `src-tauri/src/main.rs` with `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` — console in dev, GUI in release. Verified: PE subsystem 2 (GUI) in both the release exe and the installed copy; the reinstalled app launches titled "Kayak Analyzer" with **0 `conhost.exe` children**, renders the full UI, and exits cleanly. The teacher package's installer was refreshed with this build (SHA-256 `B750D322…B2C2A29`) |
 | The web build still works | `isDesktop()` is false in a tab; the same `npm run dev` + `npm run build` are the browser ones |
 | Load cost, re-measured 2026-12-02 | one Node process, HEAD `807cb4c`: serial `solveTrim` 6,150.9 ms vs the fleet's `solveInFleet` 3,539.9 ms (1.74×), results field-for-field identical, baseline reproduced (trim 3.60°, draft 127.9 mm, 991 planes, GM 106.9 mm) |
 
@@ -159,7 +169,9 @@ added to it and is verified by a passing `cargo check`.
 ## Open questions
 
 1. **Will anyone but Richard run this app?** Gates packaging and signing, not the
-   architecture. Unanswered.
+   architecture. **Answered 2026-12-09: yes — Richard's teacher gets the first installer.**
+   Only the SmartScreen question that follows from an unsigned build remains (documented for
+   the tester in `docs/teacher-quick-start.md`).
 2. **Which path does the desktop app actually run — the fleet or the serial fallback?**
    The nested `worker_threads` measurement proves the coordinator and the speedup under
    Node; nested module workers RUNNING in WebView2/Chromium is still unmeasured (see
@@ -169,8 +181,11 @@ added to it and is verified by a passing `cargo check`.
 
 ## Next steps
 
-1. **Ask the distribution question above before anything is packaged, signed or
-   uploaded.** Nothing in this repo installs itself yet.
+1. **The distribution question is answered (2026-12-09: the teacher) and the first installer
+   exists** — `src-tauri/target/release/bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe`.
+   Signing is the only thing packaging still lacks: an unsigned installer shows the teacher a
+   SmartScreen wall (trap 3, now real — see `docs/teacher-quick-start.md`). A code-signing
+   certificate is the only honest fix and is a purchase, not code.
 2. The folder watcher (`notify`) and a save-to-disk export (`references/` schemas still
    have no producer — that export was removed 2026-11-26) are both deliberately **not**
    built. Revisit them only if the workflow needs them.
