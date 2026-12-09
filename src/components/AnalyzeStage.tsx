@@ -49,7 +49,7 @@ export default function AnalyzeStage({ mesh, result, heelDeg, onLoaded }: Analyz
         )}
       </div>
 
-      <div className="flex h-10 flex-none items-center gap-4 border-t border-line bg-page px-4 text-[11px] text-ink-3">
+      <div className="flex h-11 flex-none items-center gap-4 border-t border-line bg-page px-4 text-[11px] text-ink-3">
         {mesh && s ? (
           <>
             <span className="truncate font-mono text-ink-2" title={mesh.fileName}>
