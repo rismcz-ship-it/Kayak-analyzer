@@ -70,6 +70,25 @@ In detail, before completing any task:
 3. For geometry/orientation tasks: confirm the notes string and the sign conventions still hold — several bugs in this repo came from a sign flip, not from wrong math. `tests/verify-orientation.ts` is the gate for those.
 4. Ensure no unhandled runtime errors in the browser console.
 
+### The desktop build and its installer
+
+The project ships two forms: the browser app and a Tauri v2 desktop app (`src-tauri/`). They are
+one codebase — the solver is the same TypeScript.
+
+- `npm run tauri build` builds the **app only**. Tauri's bundler is switched off
+  (`bundle.active: false` in `src-tauri/tauri.conf.json`), so this produces no setup `.exe`.
+- `npm run installer` is the **packaging** step: `tauri build --no-bundle`, then the Inno Setup
+  script in `src-tauri/installer/`. The setup lands in
+  `src-tauri/target/release/bundle/inno/Kayak Analyzer_<version>_x64-setup.exe`.
+- **Inno Setup 6.7+ is a machine prerequisite, not a repo dependency**: install it once with
+  `winget install JRSoftware.InnoSetup`. `build.ps1` finds `ISCC.exe` itself.
+- The installer is Inno rather than Tauri's NSIS on purpose: NSIS's MUI2 pages cannot be
+  recoloured, and this wizard is black end to end. `src-tauri/installer/README.md` has the
+  rationale, the version threading, the UTF-8-BOM requirement and the two checks the wizard
+  makes before installing. Read it before touching `kayak-analyzer.iss`.
+- Rebuilding the setup `.exe` is a **release** action, not a per-edit one: do it when the
+  packaging changed or a build is going out to the teacher, not after every code change.
+
 ## Environment Notes (Windows / PowerShell)
 
 - `npm.ps1` is blocked by the machine's execution policy. Invoke npm as **`npm.cmd`** (`npm.cmd run ci`). `npx` is blocked too — run tools through npm instead: `npm.cmd exec -- tsx tests/verify-analytic.ts`.
@@ -162,6 +181,7 @@ src/lib/compare-difference.ts  the Difference block's six metrics, its bar scali
 src/lib/slot-solver.ts        one solve session per Compare slot, each on its own worker
 src/lib/settings-overlay.ts   the settings window's dismissal and focus rules: Escape, the Tab wrap, the outside-click test and the usable-focus-return rule — pure, no DOM, so the dialog's keyboard behaviour is pinned without a browser
 src/components/                GzChart, ResultsPanel, Upload, Viewer3D, Switch, Rail, ConditionsPanel, AnalyzeStage, CompareView, SlotPanel, CompareTable, CompareGzChart, CompareDifference, CompareStage, SettingsPanel, SettingsOverlay, UnitsProvider
+src-tauri/installer/          the Windows installer: Inno Setup script + build/render scripts + wizard art. Tauri's bundler is OFF (`bundle.active: false`) because only Inno can paint the whole wizard dark; `npm run installer` is the packaging step, not `tauri build`
 tests/                        assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; no producer in src/ since the export was removed
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app

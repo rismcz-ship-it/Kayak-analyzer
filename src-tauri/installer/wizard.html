@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Installer wizard panel</title>
+    <style>
+      :root {
+        --ground: #000000;
+        --ink: #e8edf1;
+        --ink-2: #a8b4bf;
+        --ink-3: #7f8b96;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 202px;
+        height: 386px;
+        overflow: hidden;
+      }
+      body {
+        position: relative;
+        background: var(--ground);
+        color: var(--ink);
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* The waterplane, continued past the hull. It dissolves to the right so the
+         rule has no end: on a black page the image's edge is invisible. */
+      .waterline {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 97px;
+        height: 1px;
+        background: linear-gradient(
+          90deg,
+          rgba(232, 237, 241, 0.55) 0%,
+          rgba(232, 237, 241, 0.55) 42%,
+          rgba(232, 237, 241, 0) 100%
+        );
+      }
+
+      .mark {
+        position: absolute;
+        left: 50%;
+        top: 64px;
+        width: 158px;
+        height: 43px;
+        margin-left: -79px;
+      }
+      .mark .hull {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: linear-gradient(
+          180deg,
+          #83d4fc 0%,
+          #77cbfb 26%,
+          #5daaf6 55%,
+          #478ef1 76%,
+          #3f85f0 79%,
+          #387ced 88%,
+          #2f6fe8 100%
+        );
+      }
+      .mark .cockpit {
+        position: absolute;
+        left: 50%;
+        top: 15px;
+        width: 33px;
+        height: 11px;
+        margin-left: -16.5px;
+        border-radius: 50%;
+        background: #05070a;
+      }
+
+      .name {
+        position: absolute;
+        left: 22px;
+        top: 137px;
+        font-size: 26px;
+        line-height: 1.06;
+        font-weight: 600;
+        letter-spacing: -0.3px;
+      }
+
+      .role {
+        position: absolute;
+        left: 22px;
+        top: 223px;
+        width: 158px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--ink-2);
+      }
+
+      .foot {
+        position: absolute;
+        left: 22px;
+        bottom: 30px;
+        font-size: 11px;
+        line-height: 1.55;
+        color: var(--ink-3);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="mark"><div class="hull"></div><div class="cockpit"></div></div>
+    <div class="waterline"></div>
+    <div class="name">Kayak<br />Analyzer</div>
+    <div class="role">Static hydrostatics and stability for kayak hulls.</div>
+    <div class="foot">No account.<br />Nothing leaves this computer.</div>
+  </body>
+</html>
