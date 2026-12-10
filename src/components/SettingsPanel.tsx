@@ -1,6 +1,6 @@
 import type { ChangeEvent, ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isDesktop, pickModelsFolder } from '../lib/host'
+import { isDesktop, pickModelsFolder, RUNS_FOLDER_NAME } from '../lib/host'
 import type { WaterKind } from '../lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from '../lib/hydrostatics'
 import { type NumericInputs, parseInputs, respellInputFields, seedInputFields } from '../lib/inputs'
@@ -289,7 +289,7 @@ export default function SettingsPanel({ settings, onChange }: SettingsPanelProps
           <Row
             id="settings-models-path"
             label="STL dialog start folder"
-            note="The folder the desktop app's STL dialog starts in. Empty means the system default."
+            note={`The folder the desktop app's STL dialog starts in, and the one saved runs are written into (its ${RUNS_FOLDER_NAME} sub-folder). Empty means the system default in the dialog — the desktop save is refused until one is set.`}
           >
             <div className="flex items-center gap-2">
               <input

@@ -2,9 +2,9 @@
  * The settings bag: the things a user sets once and forgets — water, units,
  * default conditions and the models folder. `AppShell` reads it once at mount
  * and writes it through on every change (no Save button), through the same
- * storage the roster bag uses; this module owns the key, the validation and
- * the defaults, so `tests/verify-settings.ts` can reach all three the way
- * `verify-inputs.ts` reaches its own.
+ * storage the home form's own keys use; this module owns the key, the
+ * validation and the defaults, so `tests/verify-settings.ts` can reach all
+ * three the way `verify-inputs.ts` reaches its own.
  *
  * One rule holds the module together, and it is the same one
  * `inputs.ts` states: the FORM and the RESTORE share one gate. The default

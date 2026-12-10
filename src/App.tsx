@@ -6,20 +6,9 @@ import Rail, { SETTINGS_GEAR_ID, type TabKey } from './components/Rail'
 import ResultsPanel from './components/ResultsPanel'
 import SettingsOverlay from './components/SettingsOverlay'
 import { UnitsProvider } from './components/UnitsProvider'
-import { type LoadedMesh, rememberMesh, rescaleMesh } from './components/Upload'
+import { type LoadedMesh, rescaleMesh } from './components/Upload'
 import { calculateLook } from './lib/analysis-currency'
-import {
-  addRosterRecord,
-  COMPARE_STORAGE_KEY,
-  canonicalRecord,
-  deleteRecord,
-  type RunRecord,
-  readRoster,
-  recordFromSolve,
-  rosterWriteRisk,
-  type SlotInputs,
-  writeRoster,
-} from './lib/compare'
+import type { SlotInputs } from './lib/compare'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
@@ -41,21 +30,25 @@ function positionsOf(mesh: LoadedMesh): Float32Array {
   return mesh.geometry.getAttribute('position').array as Float32Array
 }
 
+/**
+ * Where the Compare tab's saved-run roster used to live.
+ *
+ * The roster is gone (Compare is two live slots and nothing that outlives a
+ * reload), but a user who ran the old build still has this key in storage -
+ * and a dead key that nothing reads is still a key a future feature could
+ * mistake for a live roster. So it is removed once, at boot, through the same
+ * store port every other key travels through.
+ */
+const LEGACY_ROSTER_KEY = 'kayak-analyzer.compare.v1'
+
 export interface AppShellProps {
   /** The host's settings store: a JSON file on disk in the desktop app, `localStorage` in a tab. */
   store: SettingsStore
   /**
    * The DESKTOP settings write's refusal, reported by the store after the fact
-   * (one file, one IPC, so it cannot come back through a try/catch). Separate
-   * from `rosterError` because the two are raised by different writes at
-   * different times: the roster effect clears ITS OWN banner on every
-   * successful roster write, and one state for both meant it wiped this one
-   * almost as soon as it appeared.
+   * (one file, one IPC, so it cannot come back through a try/catch).
    */
   settingsError: string | null
-  /** The roster write's refusal, classified here from the synchronous throw. */
-  rosterError: string | null
-  onRosterError: (message: string | null) => void
 }
 
 /**
@@ -64,21 +57,20 @@ export interface AppShellProps {
  * Everything below reads and writes settings through `store.read` / `store.write`
  * instead of the `localStorage` global. That is the whole of the storage port:
  * the keys, their validation and both persistence rules stay where their suites
- * already reach them (`lib/inputs.ts`, `lib/compare.ts`), so no behaviour here
+ * already reach them (`lib/inputs.ts`, `lib/settings.ts`), so no behaviour here
  * depends on which shell is running except WHERE the strings end up.
  */
-export function AppShell({ store, settingsError, rosterError, onRosterError }: AppShellProps) {
+export function AppShell({ store, settingsError }: AppShellProps) {
   const [mesh, setMesh] = useState<LoadedMesh | null>(null)
   const [trimResult, setTrimResult] = useState<TrimSolveResult | null>(null)
   /**
    * The conditions the result ON SCREEN was solved at — the stamp the
    * out-of-date flag and the results panel's water line both read from.
    *
-   * It is the run's OWN values, built once in the `.then` and shared with the
-   * roster record, so the flag and the record cannot drift apart: a second
-   * literal built from the FORM's fields would describe whatever is typed now
-   * rather than what the solver consumed, and an edit mid-flight would then
-   * mark an answer stale against conditions it never saw.
+   * It is the run's OWN values, built once in the `.then` from what the solver
+   * was handed: a second literal built from the FORM's fields would describe
+   * whatever is typed now rather than what the solver consumed, and an edit
+   * mid-flight would then mark an answer stale against conditions it never saw.
    *
    * NO TIMESTAMPS and NO MESH TERM: a mesh load already blanks the result
    * (`handleLoaded`), so a stale answer can never survive one, and comparing
@@ -158,8 +150,7 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
   // Write the settings bag through on every change — the same `store.write`
   // the settings read used, with the same rule (no try/catch, the promise
   // dropped): a refused DESKTOP write is already reported by the store's
-  // `onFailure`, and the banner above reports every key except the roster's,
-  // so this third key is covered without touching that list.
+  // `onFailure`, and the banner reports it for every key the app writes.
   //
   // The first run is SKIPPED: it can only rewrite the bytes just read, and
   // after a degraded read (a held key, a rejected field) it would persist
@@ -218,109 +209,16 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
     if (focusReturnIsUsable(back, document)) back.focus()
     else document.getElementById(SETTINGS_GEAR_ID)?.focus()
   }, [])
-  // The Compare tab's roster: the only Compare state that outlives a reload.
-  // Records are immutable snapshots, and the roster de-duplicates by the run's
-  // CONTENT: the same run arriving twice (a re-import, a re-solve of the same
-  // conditions) keeps ONE entry, and the entry already there keeps its id.
-  const [roster, setRoster] = useState<RunRecord[]>(() => readRoster(store.read))
-  // The same array in a ref, so `addRecord`/`removeRecord` can read it while
-  // they are also replacing it. A `setRoster(prev => ...)` updater alone cannot
-  // answer WITH the entry it stored — the updater's return is the next state,
-  // not a value the caller can use — and the Compare import needs that answer
-  // to point a slot at the record the roster actually kept. Keeping the ref in
-  // step with the state (and the initial state with the ref) is what makes the
-  // answer true.
-  const rosterRef = useRef<RunRecord[]>(roster)
-
-  const addRecord = useCallback((record: RunRecord) => {
-    const next = addRosterRecord(rosterRef.current, record)
-    rosterRef.current = next
-    setRoster(next)
-    // The entry the roster KEEPS: the stored one when this run is already
-    // there (it keeps its id, so every slot that picked it still resolves).
-    return canonicalRecord(next, record)
-  }, [])
-
-  const removeRecord = useCallback((id: string) => {
-    const next = deleteRecord(rosterRef.current, id)
-    rosterRef.current = next
-    setRoster(next)
-  }, [])
-
-  /**
-   * A roster write that failed (private mode, quota, a refused settings write)
-   * is SURFACED, not swallowed: the runs stay in memory and the app keeps
-   * working, but a saved run that silently never persisted is a lie the user
-   * finds out about at the next reload. The cause travels with the warning - a
-   * quota error and a refused write mean very different things to whoever
-   * reads it.
-   *
-   * This is every refusal, browser and desktop alike: the store's write is
-   * asynchronous in both worlds now, so the refusal arrives as the rejection of
-   * the promise `writeRoster` returns and is classified here - which is why
-   * `localTransport().write` must let a `setItem` error through instead of
-   * swallowing it. The one exception is the store's own `onFailure` report for
-   * the DESKTOP write, which goes to `App` and the separate `settingsError`
-   * banner for every key EXCEPT this one.
-   */
-  // The ids the last SUCCESSFUL write put in storage, seeded from the restored
-  // roster (which came out of storage). "Nothing to lose" is a question about
-  // ids, not lengths: a restored roster that cannot be re-written is NOT lost
-  // on reload, and the old length comparison said it was. A refusal right
-  // after a REMOVAL is the opposite - `writeRoster` always writes, so the
-  // deleted runs are still stored and come back on reload, and only this
-  // banner can say so.
-  const persistedIds = useRef<Set<string> | null>(null)
+  // One-time cleanup of the old Compare roster. The key is not read by anything
+  // any more, so the only thing it can still do is sit in storage and mislead a
+  // future feature into restoring it - and the user who has it is the one who
+  // ran the build that saved it. A refused removal is IGNORED on purpose: an
+  // unwritable key is a harmless one, while a banner over it would be noise the
+  // user cannot act on.
   useEffect(() => {
-    // First run: whatever `readRoster` restored is what storage holds.
-    const known = persistedIds.current ?? new Set(roster.map((record) => record.id))
-    persistedIds.current = known
-    // The write is AWAITED, not caught. The store's write never throws
-    // synchronously - both transports run behind its promise chain - so the
-    // pre-port `try`/`catch` around it could never fire, and a refusal
-    // (browser quota, a refused desktop write) arrives as a rejection on the
-    // promise `writeRoster` hands back. Classifying THAT is what keeps the
-    // banner meaningful; the classification itself is unchanged.
-    void writeRoster(roster, store.write).then(
-      () => {
-        persistedIds.current = new Set(roster.map((record) => record.id))
-        onRosterError(null)
-      },
-      (err: unknown) => {
-        const cause = err instanceof Error ? err.message : String(err)
-        const risk = rosterWriteRisk(
-          roster.map((record) => record.id),
-          known,
-        )
-        if (risk.kind === 'deletion') {
-          onRosterError(
-            `This browser refused to save the run roster - the deletion did not stick, so the runs you removed are still stored and will come back on reload. (${cause})`,
-          )
-        } else if (risk.kind === 'volatile') {
-          const which =
-            risk.count === 1 ? 'the run you just added is' : `${risk.count} runs you just added are`
-          onRosterError(
-            `This browser refused to save the run roster - ${which} in memory only and will be lost on reload. (${cause})`,
-          )
-        } else {
-          // Every record on screen is already stored, so a refusal lost nothing.
-          onRosterError(null)
-        }
-      },
-    )
-  }, [roster, store, onRosterError])
-
-  /**
-   * The session's `modelHash -> mesh` cache, SHARED by both tabs.
-   *
-   * The Map is created once and never replaced, so `meshCacheRef.current` is a
-   * stable object for the component's whole life — safe to pass as a prop and
-   * to name in a dependency list. It is filled on every successful home solve
-   * (below) and on every Compare slot's re-pick (`rememberMesh` in both
-   * places, which also bounds its size), and it dies with the session, exactly
-   * as a record does: a reloaded roster shows its numbers and asks for its STL.
-   */
-  const meshCacheRef = useRef<Map<string, LoadedMesh>>(new Map())
+    if (store.read(LEGACY_ROSTER_KEY) === null) return
+    void store.remove(LEGACY_ROSTER_KEY).catch(() => {})
+  }, [store])
 
   /**
    * Retire whatever is in flight: bump the token so its late continuation is
@@ -429,9 +327,8 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               // The stamp: this run's OWN conditions — the four values the
               // closure was called with, the applied heel included, never the
               // form's fields, which may have moved on while the worker ran.
-              // Built ONCE here and shared with the record below, so the
-              // out-of-date flag and the roster entry cannot describe
-              // different solves.
+              // Built ONCE here, so the out-of-date flag describes the run
+              // that actually solved, and never the form's later fields.
               const solved: SlotInputs = {
                 weightKg,
                 lcgPctLwl: lcgPercent,
@@ -442,27 +339,6 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
               setSolvedInputs(solved)
               setIsCalculating(false)
               setProgress(null)
-              // The hull is now identified in the session cache, so picking
-              // this solve's record in the Compare tab shows the overlay
-              // without a re-upload.
-              rememberMesh(meshCacheRef.current, current)
-              // Auto-roster (design spec Part 1): every successful home solve
-              // leaves a record behind; deleting stays manual. The inputs are
-              // the stamp above — this run's OWN values — so the record
-              // reproduces the result sitting beside it. An empty hash means the
-              // page could not hash the file, so the record could never be
-              // matched to its STL again and none is written.
-              if (current.sha256Hex !== '') {
-                try {
-                  addRecord(recordFromSolve(current.fileName, current.sha256Hex, solved, trim))
-                } catch {
-                  // The roster is auxiliary: the solve succeeded and its
-                  // numbers are on screen. The values reaching this path are
-                  // the form's own parsed ones (Calculate is gated on them),
-                  // so this only ever fires on a refusal the form already
-                  // blocks — and an unwritten record costs nothing.
-                }
-              }
             },
             (err: unknown) => {
               // Tested before the guard below, so it stays the single authority:
@@ -498,10 +374,10 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       }
     },
     // settings.water and settings.units are read inside because this closure
-    // hands the water to the worker and to the record's stamp, and spells the
+    // hands the water to the worker and to the stamp, and spells the
     // two guard messages' values in the session's own unit; naming both here
     // keeps a settings change from being invisible to the next run.
-    [addRecord, settings.water, settings.units],
+    [settings.water, settings.units],
   )
 
   const calculateDraft = useCallback(() => {
@@ -602,17 +478,11 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
       <Rail tab={tab} onTab={setTab} onOpenSettings={openSettings} settingsOpen={settingsOpen} />
       <main className="flex min-w-0 flex-1 flex-col">
         {/*
-          The storage warnings sit ABOVE both tabs on purpose: they are raised
-          by the ANALYZE tab (every home solve auto-rosters its run), so a
-          Compare-only banner tells the user about a loss they have already
-          caused, only once they happen to switch.
-
-          Two banners, not one: the roster one clears itself on every
-          SUCCESSFUL roster write, and a single shared state meant that
-          clearing also wiped the desktop settings write's refusal, which is
-          raised asynchronously and is the only record that the user's saved
-          state never reached disk. */}
-        {[settingsError, rosterError]
+          The storage warning sits ABOVE both tabs on purpose: it is raised by
+          the ANALYZE tab the settings came from, so a banner that appears only
+          after a tab switch tells the user about a lost save only once they
+          happen to wander somewhere else. */}
+        {[settingsError]
           .filter((message): message is string => message !== null)
           .map((message) => (
             <p
@@ -671,15 +541,13 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
                 solvedWater={solvedInputs?.water ?? null}
                 mesh={mesh}
                 solving={isCalculating}
+                solvedInputs={solvedInputs}
+                modelsPath={settings.modelsPath}
               />
             </ConditionsPanel>
           </div>
           <div className={tab === 'compare' ? 'flex min-h-0 flex-1' : 'hidden'}>
             <CompareView
-              roster={roster}
-              onAddRecord={addRecord}
-              onDeleteRecord={removeRecord}
-              meshCache={meshCacheRef.current}
               water={settings.water}
               defaults={settings.defaults}
               modelsPath={settings.modelsPath}
@@ -709,22 +577,19 @@ export function AppShell({ store, settingsError, rosterError, onRosterError }: A
 /**
  * Boot: the only place left that knows which host it is on.
  *
- * The settings bag is read BEFORE the shell mounts. `defaultInputFields` and
- * `readRoster` run in state initialisers, so on the desktop — where the bag is
+ * The settings bag is read BEFORE the shell mounts. `defaultInputFields` runs
+ * in a state initialiser, so on the desktop — where the bag is
  * one IPC round trip to a JSON file — rendering first would show the defaults
  * and then swap them under the user. Everything after the await is the same
  * shell a browser tab mounts.
  */
 export default function App() {
   const [store, setStore] = useState<SettingsStore | null>(null)
-  // A refused settings write IS surfaced rather than swallowed: the runs stay in
-  // memory and the app keeps working, but a saved run that never reached disk is
-  // a lie the user finds out about at the next launch. This is the DESKTOP
-  // write's refusal, reported here after the fact; the roster's own refusal is
-  // classified by the shell into the separate roster banner, which is why there
-  // are two states and not one.
+  // A refused settings write IS surfaced rather than swallowed: the settings
+  // stay in memory and the app keeps working, but a setting that never reached
+  // disk is a lie the user finds out about at the next launch. This is the
+  // DESKTOP write's refusal, reported here after the fact.
   const [settingsError, setSettingsError] = useState<string | null>(null)
-  const [rosterError, setRosterError] = useState<string | null>(null)
 
   useEffect(() => {
     let live = true
@@ -732,13 +597,8 @@ export default function App() {
     // transports guard their own read and `isTauri()` only reads a boolean), and
     // a fallback that cannot run is dead code that hides the real contract -
     // see the note on `loadSettingsStore` itself.
-    loadSettingsStore((key, cause) => {
+    loadSettingsStore((_key, cause) => {
       if (!live) return
-      // The roster key is NOT reported here: the shell's own effect already
-      // classifies that refusal through `rosterWriteRisk`, which says whether
-      // the runs are really lost or merely still stored. A second, general
-      // banner for the same write would be noise on top of the accurate one.
-      if (key === COMPARE_STORAGE_KEY) return
       setSettingsError(
         `Settings were not written to disk - they are held in memory only and will be lost. (${cause})`,
       )
@@ -758,12 +618,5 @@ export default function App() {
     )
   }
 
-  return (
-    <AppShell
-      store={store}
-      settingsError={settingsError}
-      rosterError={rosterError}
-      onRosterError={setRosterError}
-    />
-  )
+  return <AppShell store={store} settingsError={settingsError} />
 }

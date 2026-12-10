@@ -47,9 +47,9 @@ interface ChartPoint {
  * Both curves on one x-axis.
  *
  * The angles are the UNION of the two curves' samples, sorted: the solver
- * samples the same ladder for both hulls, but an imported record carries
- * whatever its own sweep sampled, and the two need not agree. A point a curve
- * does not have is null, and a null breaks its line rather than joining it -
+ * samples the same ladder for both hulls, but each curve carries exactly what
+ * its own sweep sampled, and the two need not agree. A point a curve does not
+ * have is null, and a null breaks its line rather than joining it -
  * a curve that stops at 45° must not be drawn on to the other hull's 60°.
  */
 function mergeCurves(a: TrimSolveResult | null, b: TrimSolveResult | null): ChartPoint[] {

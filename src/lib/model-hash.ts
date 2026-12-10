@@ -1,6 +1,7 @@
 /**
- * SHA-256 of a file's raw bytes, as lowercase hex — the identity an uploaded
- * mesh carries everywhere: roster record keys and the re-pick hash check.
+ * SHA-256 of a file's raw bytes, as lowercase hex - the identity an uploaded
+ * mesh carries everywhere: the run export's `model_hash` and the re-pick hash
+ * check.
  *
  * Over the RAW bytes, never the parsed geometry: the ×1000 "Apply" path
  * rewrites every vertex of a metre-authored STL into its millimetre spelling,
@@ -21,10 +22,10 @@ export const SECURE_CONTEXT_ERROR =
 
 /**
  * The shape every hash this module issues has: 64 lowercase hex characters
- * (`toString(16)` never emits uppercase, and SHA-256 is 32 bytes). The roster
- * restore judges a stored record's `modelHash` by this same pattern, so a
- * restored identity is checked against the one definition of a hash rather
- * than a second copy free to drift from the first.
+ * (`toString(16)` never emits uppercase, and SHA-256 is 32 bytes). A re-pick
+ * and the run export judge a mesh's identity by this same pattern, so a hash
+ * is checked against the one definition of a hash rather than a second copy
+ * free to drift from the first.
  */
 export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/
 

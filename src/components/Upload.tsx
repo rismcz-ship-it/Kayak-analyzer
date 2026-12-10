@@ -52,8 +52,8 @@ export interface LoadedMesh {
    * rescale (same file, corrected units) and identifies re-picks. EMPTY when
    * the page could not hash (no `crypto.subtle` - a plain-http host, an older
    * runtime): the load still completes, because the viewer and the solve do
-   * not need the hash, and `recordFromSolve` refuses the empty string so a
-   * record with no identity can never enter the roster.
+   * not need the hash; only a run export does, and it refuses to be written
+   * without one.
    */
   sha256Hex: string
 }
@@ -139,42 +139,6 @@ interface UploadProps {
   onStatus?: (status: { busy: boolean; error: string | null }) => void
 }
 
-/**
- * The session's geometry cache ceiling. Every entry holds a whole geometry and
- * nothing else ever releases one, so an unbounded map is a slow leak on a
- * re-pick-heavy session.
- */
-export const MESH_CACHE_MAX = 8
-
-/**
- * Remember a mesh in the session cache, keyed by its file identity.
- *
- * Both tabs share ONE cache — App owns it, fills it on every successful home
- * solve, and hands it to the Compare tab — so a hull solved at home is already
- * there when its record is picked and the overlay appears without a re-upload.
- *
- * An EMPTY hash means the page could not hash the file (no `crypto.subtle`):
- * it identifies nothing, so it is not cached under a key no record will ever
- * look up (`recordFromSolve` refuses the empty string for the same reason).
- *
- * A re-remembered hash is refreshed, not left in place: `Map.set` on an
- * existing key keeps the original insertion position, so without the explicit
- * delete a hull that is re-solved every run would be the FIRST evicted — the
- * exact opposite of what its use should earn it. A slot already displaying
- * that mesh keeps it in its own state, so an eviction only costs a re-upload
- * the next time the record is picked.
- */
-export function rememberMesh(cache: Map<string, LoadedMesh>, mesh: LoadedMesh): void {
-  if (mesh.sha256Hex === '') return
-  cache.delete(mesh.sha256Hex)
-  cache.set(mesh.sha256Hex, mesh)
-  while (cache.size > MESH_CACHE_MAX) {
-    const oldest = cache.keys().next()
-    if (oldest.done) return
-    cache.delete(oldest.value)
-  }
-}
-
 export default function Upload({
   onLoaded,
   compact = false,
@@ -231,11 +195,11 @@ export default function Upload({
       try {
         // Identity of the RAW bytes, before any pipeline step can rewrite
         // them. Best-effort: a page that cannot hash still loads its mesh -
-        // the viewer, the solve and the form do not read the hash - and
-        // carries '' with a note, rather than losing the load to a
-        // Compare-only capability. Anything else a hashing failure could be
-        // still aborts here, as before. `recordFromSolve` refuses '' later, so
-        // a record with no identity never enters the roster.
+        // the viewer, the solve and the form never read the hash - and
+        // carries '' with an error line rather than failing the load over a
+        // capability only the export needs. A different hashing failure still
+        // aborts here, as before. An empty hash is refused by the run export,
+        // which cannot describe a mesh it cannot identify.
         let hash = ''
         try {
           hash = await sha256Hex(buffer)

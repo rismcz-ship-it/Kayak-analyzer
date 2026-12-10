@@ -20,7 +20,7 @@ computed on your machine. Nothing you load leaves it.
 2. **Expect a SmartScreen warning** ("Windows protected your PC") on first launch — the build is
    unsigned. Click **More info → Run anyway**. That is the only extra step, and it disappears once
    the build is code-signed.
-3. Launch **Kayak Analyzer** from the Start menu. Settings and saved Compare runs persist in
+3. Launch **Kayak Analyzer** from the Start menu. Settings persist in
    `%APPDATA%\com.kayak.analyzer\settings.json`.
 
 A first-run walkthrough written for someone who has never seen the app:
@@ -39,6 +39,9 @@ Browser: `npm run dev`, then open the URL Vite prints.
 4. Read the results: draft, trim (positive = bow up), bow and stern freeboard, displacement,
    block/prismatic/midship coefficients, KB/KM/GM, and the GZ curve with its peak, the AVS and any
    end-immersion warning.
+5. **Save JSON** or **Save CSV** under the results panel writes that answer to the
+   `Kayak Analyzer runs` folder inside your Models folder (Settings). The file records the
+   conditions the answer was solved at, so it stays reproducible.
 
 ## Features
 
@@ -73,6 +76,13 @@ Browser: `npm run dev`, then open the URL Vite prints.
 - The bow is whichever end the oriented mesh puts at +X — the app does not guess it from the
   hull's shape, because a wrong guess silently inverts every freeboard and the trim
 
+**Saving a run** — the results panel's **Save JSON** / **Save CSV** write the answer that is on
+screen to a file in `Kayak Analyzer runs`, a subfolder of the Models folder (created on the first
+save). The JSON is the full record — the solved conditions, every coefficient and the whole GZ
+curve — and follows `references/kayak_analyzer_solver.json`; the CSV is the same numbers as one
+flat table (`section,heel_deg,key,value,unit`). On the desktop both are written to that folder; in
+the browser they are downloads. Nothing is saved on its own — the app keeps no run history.
+
 **Settings window** (the gear on the rail): water (fresh/salt), units (metric/imperial), the
 default conditions every session and every empty Compare slot starts from, and the desktop STL
 dialog's start folder. Nothing there re-solves by itself — a change is taken up by the next solve.
@@ -81,7 +91,6 @@ dialog's start folder. Nothing there re-solves by itself — a change is taken u
 
 - Two slots, each with its own solver worker, so editing one never cancels the other
 - One shared waterline: whichever hull is deeper floats lower
-- A roster of saved runs that survives a reload (saved to disk in the desktop app)
 - A difference block: the headline metrics of both hulls side by side, with the verdict spelled out
 
 ## Coordinates and units
@@ -102,7 +111,7 @@ holds.
 | `npm run build`         | Typecheck (`tsc -b`) then production build                                        |
 | `npm run preview`       | Serve the production build                                                        |
 | `npm run typecheck`     | Types only, no emit — covers `src`, `vite.config.ts` and `tests`                  |
-| `npm test`              | The thirty assertion suites — see [tests/README.md](tests/README.md)              |
+| `npm test`              | The thirty assertion suites - see [tests/README.md](tests/README.md)              |
 | `npm run test:print`    | Diagnostic scripts that only print numbers                                        |
 | `npm run ci`            | The full gate: typecheck → Biome (format + lint) → `npm test` → production build  |
 | `npm run tauri dev`     | The desktop app in dev mode (needs the Rust toolchain)                            |
@@ -139,13 +148,14 @@ and worktree (`.gitattributes`), which keeps the Biome line-ending check quiet.
 - The Windows installer is **unsigned**, so its first launch shows a SmartScreen warning. Only
   matters for machines other than the build machine's.
 - The numbers are static hydrostatics: no waves, no dynamics, no structural check.
-- `references/*.json` describes target event formats. None of them has a producer in the app yet.
+- `references/*.json` describes target event formats. One of them, `kayak_analyzer_solver.json`,
+  has a producer now: the results panel's save. The other four have none.
 
 ## Layout
 
 ```
 src/main.tsx                  React entry: mounts <App />
-src/App.tsx                   the app shell: mesh cache, solve flow, roster, tabs, settings window
+src/App.tsx                   the app shell: upload, solve flow, tabs, settings window
 src/lib/geometry.ts           mesh utilities, orientation, decimation, section measurement
 src/lib/hydrostatics.ts       the solver: clipping, coefficients, stability, trim sweep
 src/lib/gz-marks.ts           GZ curve marks: peak, AVS, end-tip warning predicate
@@ -163,7 +173,8 @@ src/lib/fleet-worker.ts       the per-job entry the nested workers run
 src/lib/solver-client.ts      SolverClient: one worker at a time, progress, cancel
 src/lib/solve-params.ts       the app's sweep constants, shared by the home solve and Compare slots
 src/lib/model-hash.ts         SHA-256 of an STL's raw bytes — the mesh's identity across rescales
-src/lib/compare.ts            the Compare roster: immutable records, storage, the de-dup layer
+src/lib/export-run.ts         the run export: the solved answer as a schema-conforming JSON record and a flat CSV, plus the save gate — pure text, no host
+src/lib/compare.ts            the Compare slot rules: conditions, live-answer currency, captions
 src/lib/compare-difference.ts the Difference block: metrics, bar scaling, verdict
 src/lib/slot-solver.ts        one solve session per Compare slot, each on its own worker
 src/lib/settings-overlay.ts   the settings window's dismissal and focus rules
@@ -173,7 +184,7 @@ src/components/               Viewer3D, AnalyzeStage, ConditionsPanel, ResultsPa
 src-tauri/                    the desktop shell: Rust main.rs, the settings commands, bundle config
 src-tauri/installer/          the Windows installer: Inno Setup script, artwork, render + build scripts
 tests/                        thirty assertion suites + diagnostic scripts + the test mesh
-references/                   five target schemas for saved runs; no producer in the app yet
+references/                   five target schemas for saved runs; one has a producer (the results panel's save)
 docs/notes/tauri-port.md      the desktop port decision brief and its verification table
 docs/teacher-quick-start.md   the one-page first-run walkthrough
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app

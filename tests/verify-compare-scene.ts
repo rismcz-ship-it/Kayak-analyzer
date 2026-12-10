@@ -54,9 +54,9 @@
 // an already-sized plane: the scale is target / geometry extent, so Task 6's
 // mount may build either shape.
 //
-// What this suite does NOT cover: Task 6's JSX (the slot panels, the roster
-// picker) and the browser render itself — those are covered by typecheck,
-// biome check and a read-through.
+// What this suite does NOT cover: Task 6's JSX (the slot panels) and the
+// browser render itself - those are covered by typecheck, biome check and a
+// read-through.
 //
 // Run: npm.cmd exec -- tsx tests/verify-compare-scene.ts
 
