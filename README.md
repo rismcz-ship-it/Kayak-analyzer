@@ -14,9 +14,9 @@ computed on your machine. Nothing you load leaves it.
 
 ## Install the desktop app
 
-1. Run the installer produced by `npm run tauri build` —
-   `src-tauri/target/release/Kayak Analyzer_0.1.0_x64-setup.exe` (an `.msi` sits beside it).
-   WebView2 ships with Windows 11.
+1. Run the installer produced by `npm run installer` —
+   `src-tauri/target/release/bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe`.
+   It installs for the current user, so it needs no administrator. WebView2 ships with Windows 11.
 2. **Expect a SmartScreen warning** ("Windows protected your PC") on first launch — the build is
    unsigned. Click **More info → Run anyway**. That is the only extra step, and it disappears once
    the build is code-signed.
@@ -96,17 +96,19 @@ holds.
 
 ## Scripts
 
-| Command               | What it does                                                                     |
-| --------------------- | -------------------------------------------------------------------------------- |
-| `npm run dev`         | Vite dev server                                                                  |
-| `npm run build`       | Typecheck (`tsc -b`) then production build                                       |
-| `npm run preview`     | Serve the production build                                                       |
-| `npm run typecheck`   | Types only, no emit — covers `src`, `vite.config.ts` and `tests`                 |
-| `npm test`            | The thirty assertion suites — see [tests/README.md](tests/README.md)             |
-| `npm run test:print`  | Diagnostic scripts that only print numbers                                       |
-| `npm run ci`          | The full gate: typecheck → Biome (format + lint) → `npm test` → production build |
-| `npm run tauri dev`   | The desktop app in dev mode (needs the Rust toolchain)                           |
-| `npm run tauri build` | The desktop bundle: NSIS installer + MSI in `src-tauri/target/release/`          |
+| Command                 | What it does                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `npm run dev`           | Vite dev server                                                                   |
+| `npm run build`         | Typecheck (`tsc -b`) then production build                                        |
+| `npm run preview`       | Serve the production build                                                        |
+| `npm run typecheck`     | Types only, no emit — covers `src`, `vite.config.ts` and `tests`                  |
+| `npm test`              | The thirty assertion suites — see [tests/README.md](tests/README.md)              |
+| `npm run test:print`    | Diagnostic scripts that only print numbers                                        |
+| `npm run ci`            | The full gate: typecheck → Biome (format + lint) → `npm test` → production build  |
+| `npm run tauri dev`     | The desktop app in dev mode (needs the Rust toolchain)                            |
+| `npm run tauri build`   | The app binary only — Tauri's bundler is off, see `npm run installer`             |
+| `npm run installer`     | The Windows setup `.exe` (Inno Setup), in `src-tauri/target/release/bundle/inno/` |
+| `npm run installer:art` | Re-renders the installer's welcome artwork from `src-tauri/installer/wizard.html` |
 
 `npm test` needs `tests/test-kayak.stl`, which is committed to the repo.
 
@@ -169,6 +171,7 @@ src/components/               Viewer3D, AnalyzeStage, ConditionsPanel, ResultsPa
                               CompareView + its slot/table/chart/difference/stage, Upload, Rail,
                               SettingsPanel, SettingsOverlay, UnitsProvider, Switch
 src-tauri/                    the desktop shell: Rust main.rs, the settings commands, bundle config
+src-tauri/installer/          the Windows installer: Inno Setup script, artwork, render + build scripts
 tests/                        thirty assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; no producer in the app yet
 docs/notes/tauri-port.md      the desktop port decision brief and its verification table

@@ -162,6 +162,7 @@ src/lib/compare-difference.ts  the Difference block's six metrics, its bar scali
 src/lib/slot-solver.ts        one solve session per Compare slot, each on its own worker
 src/lib/settings-overlay.ts   the settings window's dismissal and focus rules: Escape, the Tab wrap, the outside-click test and the usable-focus-return rule — pure, no DOM, so the dialog's keyboard behaviour is pinned without a browser
 src/components/                GzChart, ResultsPanel, Upload, Viewer3D, Switch, Rail, ConditionsPanel, AnalyzeStage, CompareView, SlotPanel, CompareTable, CompareGzChart, CompareDifference, CompareStage, SettingsPanel, SettingsOverlay, UnitsProvider
+src-tauri/installer/          the Windows installer: Inno Setup script + build/render scripts + wizard art. Tauri's bundler is OFF (`bundle.active: false`) because only Inno can paint the whole wizard dark; `npm run installer` is the packaging step, not `tauri build`
 tests/                        assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; no producer in src/ since the export was removed
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app
