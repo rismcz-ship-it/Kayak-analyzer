@@ -21,6 +21,34 @@ window black, not just the artwork.
 `npm run installer` builds the app (`tauri build --no-bundle`) and then this installer, which
 lands at `src-tauri/target/release/bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe`.
 
+## The version comes from one place
+
+`build.ps1` reads `src-tauri/tauri.conf.json` and passes two values to the compiler: the app
+version (`AppVersion`) and the four-part file version (`FileVersion`) that Inno's
+`VersionInfoVersion` wants. Nothing in the script carries a literal version, so the installer
+cannot drift away from the app it packages — including the version shown in Explorer's
+*Properties* dialog.
+
+## The file is UTF-8 **with a BOM**, and that is required
+
+Inno Setup reads a script without a BOM as ANSI, and the script is not ASCII: the publisher name
+(`Richard Malán`) and the copyright sign (`©`) are non-ASCII. Drop the BOM and the compiler
+fails with `Invalid prototype` or writes mojibake into the version info. Leave the BOM alone.
+
+## The two checks the wizard makes before installing
+
+Both live in the `[Code]` section and both run before the first page appears:
+
+- **An older (NSIS) copy on this computer.** The previous build was Tauri NSIS, which wrote its
+  uninstall key under the product name rather than under a GUID — so this installer cannot see
+  or replace it, and installing would leave two copies behind. The wizard finds that key, asks
+  whether to remove the old copy, and runs its uninstaller silently (`/S`). A silent install
+  (`/VERYSILENT`) has nobody to ask, so it removes the old copy outright.
+- **The Edge WebView2 runtime.** The app is a WebView2 host: without the runtime it installs
+  fine and then fails to start. Windows 11 ships the runtime; Windows 10 usually has it through
+  Edge, but not always. When it is missing, the wizard says so and points at Microsoft's
+  download page instead of letting the app fail later with no explanation.
+
 ## The dark surface
 
 Three directives do the work, all in `kayak-analyzer.iss`:
@@ -60,7 +88,11 @@ installer cannot drift from the app it packages.
 
 ## What this script does not do
 
-Tauri's NSIS template carried a WebView2 bootstrapper; this one assumes the runtime is already
-there, which is true on Windows 11. On a Windows 10 machine without it the app would install and
-then fail to start — WebView2's Evergreen bootstrapper would have to be added to `[Files]` and
-`[Run]` if that case ever matters.
+Tauri's NSIS template carried a WebView2 bootstrapper that downloads and installs the runtime
+during setup. This script does not: it only *detects* the runtime and warns when it is missing
+(see above). On a Windows 10 machine without WebView2 the app installs and then fails to start —
+the Evergreen bootstrapper would have to be added to `[Files]` and `[Run]` if that case ever
+matters. The most likely machine to hit it is a teacher's, so that is where to look first.
+
+The installer is also unsigned, so its first launch shows the SmartScreen warning. Only a
+code-signing certificate fixes that.

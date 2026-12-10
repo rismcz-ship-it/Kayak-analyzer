@@ -142,7 +142,7 @@ real `tauri dev` boot (see Open below).
 | Compare tab | rail "Compare" renders both slots and the empty state |
 | Unit tests | all 25 assertion suites chained by `npm test` |
 | Packaged build | `npm run build` exits 0; `dist/assets/fleet-worker-CiZFAytU.js` is emitted **self-contained** (no import/export statements) and both spawn sites (`solver-fleet.ts`, `solver-client.ts`) stay literal |
-| Release bundle built, installed and launched | 2026-12-09: `npm run tauri build` → `bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe` (2.37 MiB) + `bundle/msi/Kayak Analyzer_0.1.0_x64_en-US.msi` (3.37 MiB). Silent NSIS install on Richard's box; the installed exe launches titled "Kayak Analyzer", renders the full UI inside the packaged WebView2 (screenshot verified) and closes cleanly. NOT yet verified: a full solve through the installed binary (native dialog → Calculate → the baseline numbers) — the dev shell verified that 2026-12-02 and the shipped binary shares its Rust and its dist, so the teacher walkthrough doubles as that check |
+| Release bundle built, installed and launched | 2026-12-09: `npm run tauri build` → `bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe` (2.37 MiB) + `bundle/msi/Kayak Analyzer_0.1.0_x64_en-US.msi` (3.37 MiB). Silent NSIS install on Richard's box; the installed exe launches titled "Kayak Analyzer", renders the full UI inside the packaged WebView2 (screenshot verified) and closes cleanly. NOT yet verified: a full solve through the installed binary (native dialog → Calculate → the baseline numbers) — the dev shell verified that 2026-12-02 and the shipped binary shares its Rust and its dist, so the teacher walkthrough doubles as that check. **Superseded 2026-12-10:** the NSIS and MSI bundles are gone — the installer is now Inno Setup, built by `npm run installer` into `bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe` (see `src-tauri/installer/README.md`). The old NSIS copy was uninstalled from Richard's box on the same day |
 | Console-free launch (the teacher build) | 2026-12-09, found on the first shipped installer: the release binary was **console-subsystem**, so Windows opened a terminal window beside the app and closing that terminal closed the app. Fixed in `src-tauri/src/main.rs` with `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` — console in dev, GUI in release. Verified: PE subsystem 2 (GUI) in both the release exe and the installed copy; the reinstalled app launches titled "Kayak Analyzer" with **0 `conhost.exe` children**, renders the full UI, and exits cleanly. The teacher package's installer was refreshed with this build (SHA-256 `B750D322…B2C2A29`) |
 | The web build still works | `isDesktop()` is false in a tab; the same `npm run dev` + `npm run build` are the browser ones |
 | Load cost, re-measured 2026-12-02 | one Node process, HEAD `807cb4c`: serial `solveTrim` 6,150.9 ms vs the fleet's `solveInFleet` 3,539.9 ms (1.74×), results field-for-field identical, baseline reproduced (trim 3.60°, draft 127.9 mm, 991 planes, GM 106.9 mm) |
@@ -182,7 +182,9 @@ added to it and is verified by a passing `cargo check`.
 ## Next steps
 
 1. **The distribution question is answered (2026-12-09: the teacher) and the first installer
-   exists** — `src-tauri/target/release/bundle/nsis/Kayak Analyzer_0.1.0_x64-setup.exe`.
+   exists** — `src-tauri/target/release/bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe` (built by
+   `npm run installer`; it was NSIS until 2026-12-10, when the whole wizard was rebuilt in Inno
+   Setup so it could be black end to end).
    Signing is the only thing packaging still lacks: an unsigned installer shows the teacher a
    SmartScreen wall (trap 3, now real — see `docs/teacher-quick-start.md`). A code-signing
    certificate is the only honest fix and is a purchase, not code.

@@ -29,6 +29,12 @@ if (-not (Test-Path $appExe)) {
 $config = Get-Content (Join-Path $here '..\tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $version = $config.version
 
-& $iscc "/DAppVersion=$version" (Join-Path $here 'kayak-analyzer.iss')
+# Inno's VersionInfoVersion wants the four-part form `1.2.3.4`, so the app
+# version is padded here rather than being written into the script — a literal
+# in the script is exactly how the file version drifts.
+$parts = @($version -split '\.') + @('0', '0', '0')
+$fileVersion = ($parts[0..3]) -join '.'
+
+& $iscc "/DAppVersion=$version" "/DFileVersion=$fileVersion" (Join-Path $here 'kayak-analyzer.iss')
 if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
-"built the installer for {0}" -f $version
+"built the installer for {0} (file version {1})" -f $version, $fileVersion
