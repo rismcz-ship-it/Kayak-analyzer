@@ -25,13 +25,15 @@
 //     second button of any kind - would be the claim that changing a
 //     preference re-solves a hull.
 //
-//  4. A SLOT PANEL'S HEEL SEEDS FROM ITS SLOT, NOT FROM ITS RECORD. The
-//     Settings tab is what makes this a screen claim: CompareView keys the
-//     slot panel on the session's units, so switching units REMOUNTS it and
-//     every seed is read again. Reading the record's heel there showed an
-//     angle the slot was not solving at, and the next field commit emitted
-//     the record's 0 - an applied heel dropped by a units switch plus a
-//     keystroke. Both directions are pinned in §6.
+//  4. A SLOT PANEL'S HEEL SEEDS FROM ITS SLOT - the SLOT is now the only thing
+//     it can seed from. The Settings tab is what makes this a screen claim:
+//     CompareView keys the slot panel on the session's units, so switching
+//     units REMOUNTS it and every seed is read again. It used to read whatever
+//     provenance the panel was handed (a saved run's heel), so the panel showed
+//     an angle the slot was not solving at, and the next field commit emitted
+//     that 0 - an applied heel dropped by a units switch plus a keystroke.
+//     Both directions are pinned in §6, and the seed itself is read off the
+//     source there.
 //
 // What this suite does NOT cover, and says so rather than pretending: driving
 // the dropdowns. `renderToStaticMarkup` is a single static render, so there is
@@ -61,7 +63,6 @@
 // pulls in the solver client and its workers - is never loaded in Node.
 import { readFileSync } from 'node:fs'
 import type { SlotState } from '../src/components/CompareView.js'
-import type { RunRecord } from '../src/lib/compare.js'
 import { WATER_DENSITY_KG_PER_M3 } from '../src/lib/hydrostatics.js'
 import type { AppSettings } from '../src/lib/settings.js'
 
@@ -340,7 +341,6 @@ console.log('\n=== 6. the slot panel seeds its heel from the SLOT ===')
  * slot's - no mesh, no live answer.
  */
 const slotState = (heelDeg: number): SlotState => ({
-  recordId: 'rec_1',
   mesh: null,
   inputs: { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg, water: 'fresh' },
   live: null,
@@ -352,22 +352,6 @@ const slotState = (heelDeg: number): SlotState => ({
 })
 
 /**
- * A record whose OWN heel is `heelDeg` - the provenance the panel must NOT
- * seed from. Only the fields SlotPanel reads are filled: `displayedName` and
- * `displayedModelHash` take the name and hash, `poseIsForeign` the hash, and
- * nothing on the render path touches `result`, so building a whole
- * `TrimSolveResult` here would pin nothing this section claims.
- */
-const slotRecord = (heelDeg: number): RunRecord =>
-  ({
-    id: 'rec_1',
-    name: 'test.stl',
-    modelHash: '',
-    inputs: { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg, water: 'fresh' },
-    savedAt: 0,
-  }) as unknown as RunRecord
-
-/**
  * Render one slot panel, inside the provider that spells its fields.
  *
  * `band` is null throughout: it is derived per render by CompareView from the
@@ -375,14 +359,13 @@ const slotRecord = (heelDeg: number): RunRecord =>
  * `verify-compare-conditions.ts` section 9), and this panel's job here is the
  * unit the three FIELD STRINGS are spelled in.
  */
-const renderSlot = (slot: SlotState, record: RunRecord | null): string =>
+const renderSlot = (slot: SlotState): string =>
   renderToStaticMarkup(
     <UnitsProvider units="metric">
       <SlotPanel
         label="A"
         slot={slot}
         band={null}
-        record={record}
         onInputs={() => {}}
         onMesh={() => {}}
         onClearMesh={() => {}}
@@ -392,13 +375,17 @@ const renderSlot = (slot: SlotState, record: RunRecord | null): string =>
   )
 
 // THE DIRECTION THAT WAS WRONG. The slot solves at 8 (the toggle was on and
-// the slider moved); the record it shows was saved upright. CompareView keys
-// this panel on the session's units, so a units switch remounts it - and the
-// remount must show the angle the SLOT is solving at, with the toggle open.
-const heeledSlot = renderSlot(slotState(8), slotRecord(0))
+// the slider moved). CompareView keys this panel on the session's units, so a
+// units switch remounts it - and the remount must show the angle the SLOT is
+// solving at, with the toggle open. It used to read whatever provenance the
+// panel was handed (a saved run's heel), so the panel showed an angle the slot
+// was not solving at, and the next field commit then EMITTED that 0 - an
+// applied heel dropped by a units switch plus a keystroke. With the roster
+// gone there is nothing but the slot to read, and these renders are the proof.
+const heeledSlot = renderSlot(slotState(8))
 check(
   heeledSlot.includes('aria-checked="true"') === true,
-  'a slot heeled 8° opens the fixed-heel toggle on, whatever its record says',
+  'a slot heeled 8° opens the fixed-heel toggle on',
 )
 check(heeledSlot.includes('>+8\u00b0</output>') === true, "and reads out the SLOT's +8°")
 check(
@@ -407,26 +394,33 @@ check(
   "the slider is mounted, at the slot's angle",
 )
 
-// THE OTHER DIRECTION, which is the fingerprint of the bug: an upright slot
-// showing a record that was saved heeled 8°. Seeding from the record opened
-// the toggle at 8° and showed +8° for a slot solving at 0 - and the next field
-// commit then EMITTED the record's 0, dropping whatever the slot had applied.
-const uprightSlot = renderSlot(slotState(0), slotRecord(8))
+// THE OTHER DIRECTION, the fingerprint of the same bug: an upright slot. A seed
+// from anything else opened the toggle at that angle and showed it for a slot
+// solving at 0. The toggle's rule is `slotConditions`': the angle is APPLIED
+// only while the toggle is on, so an upright slot carries 0 and shows nothing.
+const uprightSlot = renderSlot(slotState(0))
 check(
   uprightSlot.includes('aria-checked="false"') === true,
-  'an upright slot keeps the fixed-heel toggle off, even for a heeled record',
+  'an upright slot keeps the fixed-heel toggle off',
 )
-check(uprightSlot.includes('>+8\u00b0</output>') === false, "and does not read out the record's 8°")
+check(uprightSlot.includes('>+8\u00b0</output>') === false, 'and reads out no angle')
 check(uprightSlot.includes('id="A-heel"') === false, 'and mounts no heel slider')
 
-// No record at all - the Compare tab's "add a model" path. The slot is still
-// the only source there: the old `?? 0` fallback would have hidden an applied
-// heel on a units remount of an unpicked slot too.
-const freshHeelSlot = renderSlot(slotState(8), null)
+// The SEED itself, read off the source: the panel's two heel states are
+// initialised from the slot's own angle, and from nowhere else. A static
+// render cannot prove which value a `useState` initialiser read while the two
+// renders above pass, so the initialiser is named here instead - the same
+// source-read contract §7 uses for the dialog wiring.
+const panelSource = new TextDecoder().decode(
+  readFileSync(new URL('../src/components/SlotPanel.tsx', import.meta.url)),
+)
 check(
-  freshHeelSlot.includes('aria-checked="true"') === true &&
-    freshHeelSlot.includes('>+8\u00b0</output>') === true,
-  'a slot with no record still shows its own applied heel',
+  /useState\(\(\) => slot\.inputs\.heelDeg\)/.test(panelSource),
+  'the heel seed is the SLOT angle itself',
+)
+check(
+  /useState\(\(\) => slot\.inputs\.heelDeg !== 0\)/.test(panelSource),
+  'the toggle opens on exactly when the slot is heeled',
 )
 
 // --- 7. the settings window over the page ------------------------------------

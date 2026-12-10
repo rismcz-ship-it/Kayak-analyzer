@@ -1,13 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import {
-  displayedModelHash,
-  displayedName,
-  liveAnswerIsCurrent,
-  poseIsForeign,
-  type RunRecord,
-  type SlotInputs,
-  slotConditions,
-} from '../lib/compare'
+import { liveAnswerIsCurrent, type SlotInputs, slotConditions } from '../lib/compare'
 import {
   HEEL_MAX,
   HEEL_MIN,
@@ -30,24 +22,14 @@ import { SLOT_COLORS } from './Viewer3D'
  * The panel owns the four fields as RAW STRINGS the way App owns its form
  * (`lib/inputs.ts` — `Number('')` is 0, the historic bug), and reuses
  * `parseInputs` itself, so a slot is gated by exactly the predicate the home
- * form is. CompareView keys it on the slot label, the record id and a
- * per-pick counter, so a pick - including a re-pick of the record the slot
- * already shows - remounts it and the strings fall back to that record's own
- * values without a sync effect. The label is part of the key because the two
- * panels can legitimately hold the SAME record (one hull, two conditions),
- * and a key without it let the panels impersonate each other.
+ * form is. CompareView keys it on the slot label, the session's units and a
+ * per-pick counter, so a re-pick remounts it and the strings fall back to the
+ * slot's own conditions without a sync effect.
  *
- * The roster itself is NOT rendered here: it is one shared list in CompareView
- * above both panels, with a button per slot, so "click the file" always names
- * the slot it fills.
- *
- * A slot with NO record takes a fresh STL directly: the hull solves live at
- * the panel's own conditions. That is the Compare tab's "add a model" path,
- * separate from the roster.
- *
- * One store-picked detail: a record's numbers are FROZEN (`compare.ts`), so
- * the slot's editable inputs live in CompareView and arrive here as
- * `slot.inputs`.
+ * There is nothing a slot can be showing except its OWN solve: the roster this
+ * tab used to have is gone, so a slot's hull is the file it was loaded from,
+ * its numbers are the numbers it solved at, and the header names the file
+ * itself.
  */
 interface SlotPanelProps {
   /** Which slot this is: the badge, its overlay colour, and its input ids. */
@@ -65,18 +47,16 @@ interface SlotPanelProps {
    * re-spelled on the spot.
    */
   band: string | null
-  /** The record this slot shows, or null when nothing is picked. */
-  record: RunRecord | null
   onInputs: (inputs: SlotInputs) => void
   /** A re-picked (or rescaled) STL for this slot. */
   onMesh: (mesh: LoadedMesh) => void
   /**
    * Unload this slot's STL: the mesh and the live answer it produced go, while
-   * the record and the typed conditions stay. The explicit inverse of a
-   * re-pick - the panel returns to asking for the file.
+   * the typed conditions stay. The explicit inverse of a re-pick - the panel
+   * returns to asking for the file.
    */
   onClearMesh: () => void
-  /** Empty the slot completely: its record, its STL and its answer all go. */
+  /** Empty the slot completely: its STL, its answer and its numbers all go. */
   onClearSlot: () => void
   /**
    * The Settings page's models folder, handed to the native STL dialog as its
@@ -88,17 +68,15 @@ interface SlotPanelProps {
 /**
  * The three field strings a slot opens with, in the session's own unit.
  *
- * The SLOT is the source, not the record: its conditions are the ones being
- * solved, they are already kg/mm in CompareView, and they are what a record
- * only ever DESCRIBES (provenance). A record that cannot be opened - the
- * Compare tab's "add a model" path, a slot with no hull from the store - still
- * has a slot, so these never need a fallback number.
+ * The SLOT is the source: its conditions are the ones being solved, they are
+ * already kg/mm in CompareView, and they are never frozen anywhere - a slot
+ * has no second copy of them to disagree with.
  *
  * The spelling is `seedInputFields`'s — the one the home tab and the Settings
- * page read their defaults with — so a slot that a record picked from the
- * roster opens on exactly the numbers that page describes. CompareView keys this
- * panel on the session's units too, so switching units remounts it and these
- * are read again: no effect rewrites a string under someone's cursor.
+ * page read their defaults with — so a fresh slot opens on exactly the numbers
+ * that page describes. CompareView keys this panel on the session's units too,
+ * so switching units remounts it and these are read again: no effect rewrites
+ * a string under someone's cursor.
  */
 function fieldStrings(inputs: SlotInputs, units: UnitSystem): NumericInputs {
   return seedInputFields(inputs, units)
@@ -181,7 +159,6 @@ export default function SlotPanel({
   label,
   slot,
   band,
-  record,
   onInputs,
   onMesh,
   onClearMesh,
@@ -196,12 +173,11 @@ export default function SlotPanel({
   const lengthUnit = units === 'imperial' ? 'in' : 'mm'
   const [numeric, setNumeric] = useState<NumericInputs>(() => fieldStrings(slot.inputs, units))
   // The same source for the heel, and it matters: `slot.inputs.heelDeg` IS the
-  // record's heel on a pick (a pick copies the record's conditions into the
-  // slot), and afterwards it is the angle the slot is ACTUALLY solving at.
-  // Reading the record here instead showed a heel the slot was not solving at
-  // on every remount - and CompareView keys this panel on the session's units,
-  // so a units switch remounts it - while the next field commit emitted the
-  // record's 0, silently dropping an applied heel.
+  // angle the slot is ACTUALLY solving at (0 while the toggle is off, the
+  // slider's value while it is on). Reading anything else here showed a heel the
+  // slot was not solving at on every remount - and CompareView keys this panel
+  // on the session's units, so a units switch remounts it - while the next
+  // field commit emitted 0, silently dropping an applied heel.
   const [heelDeg, setHeelDeg] = useState(() => slot.inputs.heelDeg)
   // The Analyze tab's fixed-heel toggle: heel is an APPLIED angle, so with the
   // toggle off the slot solves at 0 whatever the slider last read. The toggle
@@ -209,8 +185,6 @@ export default function SlotPanel({
   // carried in with the toggle on, which is the same rule a non-zero restored
   // heel used to boot the home form with.
   const [showHeel, setShowHeel] = useState(() => slot.inputs.heelDeg !== 0)
-  // The STL that does not hash to this record's, awaiting an explicit choice.
-  const [mismatch, setMismatch] = useState<LoadedMesh | null>(null)
   /**
    * What the HIDDEN picker is doing.
    *
@@ -241,9 +215,9 @@ export default function SlotPanel({
       : slot.inputs,
     showHeel,
     heelDeg,
-    // Water is not a text field, so it never travels through this form: it
-    // is the slot's own, carried untouched from the record's pick or from
-    // the global setting the empty slot followed.
+    // Water is not a text field, so it never travels through this form: it is
+    // the slot's own, carried untouched from the global setting the empty slot
+    // followed.
     slot.inputs.water,
   )
   /**
@@ -318,21 +292,16 @@ export default function SlotPanel({
   }
 
   /**
-   * The re-pick gate. A file whose hash IS the record's is the same STL the
-   * record was built from and is adopted directly; anything else — a different
-   * hull, an edited file, or a page with no `crypto.subtle` whose hash is the
-   * empty string — is shown with both hashes and an explicit choice, because
-   * posing the wrong geometry on a record's numbers is a silent lie.
+   * A picked file becomes this slot's own mesh, whatever it is.
+   *
+   * There is no hash gate here any more: the gate used to protect a saved run's
+   * numbers from being posed on a different hull, and a slot holds no other
+   * hull's numbers now — whatever arrives replaces the mesh and invalidates the
+   * live answer (CompareView's `attachMesh` drops it), so what stays on screen
+   * can only ever describe the file it was solved from.
    */
-  const handleRepick = (loaded: LoadedMesh) => {
-    // With no record picked there is no expected hash to check against, so
-    // whatever arrives simply becomes this slot's own mesh.
-    if (record === null || loaded.sha256Hex === record.modelHash) {
-      setMismatch(null)
-      onMesh(loaded)
-      return
-    }
-    setMismatch(loaded)
+  const handlePick = (loaded: LoadedMesh) => {
+    onMesh(loaded)
   }
 
   /**
@@ -343,7 +312,6 @@ export default function SlotPanel({
   const applyScale = () => {
     const advice = slot.mesh?.scaleAdvice
     if (!slot.mesh || !advice || advice.kind !== 'metres') return
-    setMismatch(null)
     onMesh(rescaleMesh(slot.mesh, advice.factor))
   }
 
@@ -355,21 +323,11 @@ export default function SlotPanel({
       )
     : 0
 
-  // The record's snapshot is on screen over a DIFFERENT file's geometry: the
-  // numbers describe a hull that is not the one being drawn. The shared
-  // predicate - the same one the overlay caption counts its solved hulls with -
-  // so the two cannot drift apart, and so an unhashable page (no crypto.subtle)
-  // is reported as not-known rather than waved through as a match.
-  const foreignGeometry = poseIsForeign(
-    slot.mesh?.sha256Hex ?? null,
-    record?.modelHash ?? null,
-    slot.live !== null,
-  )
-
-  // Named by what is on screen, not by what is merely picked: the same rule
-  // the columns use (`displayedName`).
-  const shownName = displayedName(slot, record) ?? 'empty slot'
-  const shownHash = displayedModelHash(slot, record)
+  // Named by the file the slot holds: a slot has no second hull to describe,
+  // so the header is the STL's own name and hash, or an empty slot while it is
+  // waiting for one.
+  const shownName = slot.mesh?.fileName ?? 'empty slot'
+  const shownHash = slot.mesh?.sha256Hex ?? null
   const colour = `#${SLOT_COLORS[colorIndex].toString(16).padStart(6, '0')}`
   // The red line: the view's band while it has one, else the single message a
   // solve can raise at run time. They are mutually exclusive in practice - the
@@ -395,7 +353,7 @@ export default function SlotPanel({
         <button
           type="button"
           onClick={onClearSlot}
-          title={`Clear slot ${label} — its hull, its record and its numbers`}
+          title={`Clear slot ${label} — its hull, its numbers and its answer`}
           aria-label={`Clear slot ${label}`}
           className="flex-none rounded px-1 text-[12px] text-ink-3 transition-colors hover:text-bad active:scale-[0.98]"
         >
@@ -524,21 +482,7 @@ export default function SlotPanel({
       {/* With a mesh in memory the slot's solve effect re-runs on every edit, so
           "edit a condition" really does re-solve. With no mesh it returns at the
           top (`useSlotSolve`), no solve is ever scheduled, and the typed
-          conditions only take effect once an STL is loaded - the old wording
-          promised a re-solve that could not happen. */}
-      {!slot.solving && !bandText && !slot.live && record !== null && (
-        <Note>
-          {slot.mesh
-            ? 'Showing the saved run — edit a condition to re-solve.'
-            : 'Showing the saved run — no STL is loaded, so the conditions above are solved when you load one.'}
-        </Note>
-      )}
-      {foreignGeometry && (
-        <Note tone="warn">
-          The STL in memory is not known to be the hull this record was solved on — the numbers
-          above are that record's, posed on the file below.
-        </Note>
-      )}
+          conditions only take effect once an STL is loaded. */}
 
       {slot.mesh ? (
         <div className="mt-2">
@@ -553,11 +497,8 @@ export default function SlotPanel({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setMismatch(null)
-                onClearMesh()
-              }}
-              title="Unload this slot's STL and its live answer — the record and the typed conditions stay."
+              onClick={onClearMesh}
+              title="Unload this slot's STL and its live answer — the typed conditions stay."
               className="rounded-md border border-line-2 px-2 py-1 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 active:scale-[0.98]"
             >
               Clear model
@@ -586,14 +527,14 @@ export default function SlotPanel({
           {/* The picker behind "Replace STL": hidden, because the button above
               is this state's whole loading affordance. Mounted here so
               `uploadRef` always has an input to open, whichever state the slot
-              is in - a pick in any state reaches the same `handleRepick`.
+              is in - a pick in any state reaches the same `handlePick`.
               Its own "Parsing…" and error text live inside its button, so it
               REPORTS them here instead - otherwise a file that failed to parse
               would disappear without a word. */}
           <div className="hidden">
             <Upload
               ref={uploadRef}
-              onLoaded={handleRepick}
+              onLoaded={handlePick}
               modelsPath={modelsPath}
               compact
               onStatus={reportPickStatus}
@@ -606,64 +547,15 @@ export default function SlotPanel({
             </p>
           )}
         </div>
-      ) : record !== null ? (
-        <div className="mt-2">
-          <p className="mb-2 text-[11px] text-ink-3">
-            This record's STL is not in memory — load it to see the hull on the stage.
-          </p>
-          <Upload ref={uploadRef} onLoaded={handleRepick} modelsPath={modelsPath} compact />
-        </div>
       ) : (
         <div className="mt-2">
           <Upload
             ref={uploadRef}
-            onLoaded={handleRepick}
+            onLoaded={handlePick}
             modelsPath={modelsPath}
             compact
             prompt="Drop a hull here"
           />
-        </div>
-      )}
-      {/* The re-pick gate's answer, whichever state the pick happened in: a
-          "Replace STL" click with a hull already in memory can pick a foreign
-          file too, and that choice must render there exactly as it does on the
-          record's own empty drop zone. */}
-      {mismatch && record !== null && (
-        <div
-          className="mt-2 rounded-md border border-warn/40 bg-warn/10 p-2 text-[11px] text-warn"
-          role="note"
-        >
-          <p className="mb-2">
-            This file hashes to{' '}
-            <span className="font-mono" title={mismatch.sha256Hex}>
-              {mismatch.sha256Hex === '' ? 'nothing' : `${mismatch.sha256Hex.slice(0, 12)}…`}
-            </span>
-            , but the record was saved from{' '}
-            <span className="font-mono" title={record.modelHash}>
-              {record.modelHash.slice(0, 12)}…
-            </span>
-            . It may be a different hull, or the same one edited — its numbers would be posed on
-            this file's geometry.
-          </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onMesh(mismatch)
-                setMismatch(null)
-              }}
-              className="rounded border border-warn/60 px-2 py-1 text-[11px] text-warn transition-colors hover:bg-warn/10 active:scale-[0.98]"
-            >
-              Use anyway
-            </button>
-            <button
-              type="button"
-              onClick={() => setMismatch(null)}
-              className="rounded border border-line-2 px-2 py-1 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 active:scale-[0.98]"
-            >
-              Cancel
-            </button>
-          </div>
         </div>
       )}
     </section>

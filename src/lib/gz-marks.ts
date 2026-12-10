@@ -8,9 +8,10 @@ import type { GZPoint } from './hydrostatics'
  *
  * The curve this reads is sampled in ASCENDING heel order: the peak scan walks
  * it forward, and the angle-of-vanishing-stability interpolation reads the two
- * samples either side of the crossing. That ordering is a contract, not luck -
- * the roster validator enforces it on restore (`isSolveResultLike`), so no
- * undocumented curve reaches here.
+ * samples either side of the crossing. That ordering is a contract, not luck:
+ * the solver emits the curve by mapping one point per angle over an ascending
+ * angle list, so the order is owned by the sweep rather than by whoever fills
+ * the array.
  */
 export interface GzMarks {
   /**
@@ -34,8 +35,8 @@ export interface GzMarks {
   /**
    * How many samples the curve holds. It is what tells an EMPTY curve apart
    * from a curve that WAS sampled and never had a positive arm: the Compare
-   * table's angle-of-vanishing cell reads it, so a record whose document
-   * omitted the optional `gz_curve` cannot claim a sweep that never ran.
+   * table's angle-of-vanishing cell reads it, so a curve with no samples
+   * cannot claim a sweep that never ran.
    */
   sampleCount: number
 }

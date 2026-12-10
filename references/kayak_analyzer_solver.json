@@ -13,7 +13,7 @@
     "model_hash": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "SHA256 of the STL model used, as 64 lowercase hex characters — the mesh's identity everywhere (roster key, re-pick check). Hashed over the raw bytes, never the parsed geometry, so the x1000 metre-Apply rescale keeps one identity."
+      "description": "SHA256 of the STL model used, as 64 lowercase hex characters — the mesh's identity everywhere (the re-pick check). Hashed over the raw bytes, never the parsed geometry, so the x1000 metre-Apply rescale keeps one identity."
     },
     "targets": {
       "type": "object",

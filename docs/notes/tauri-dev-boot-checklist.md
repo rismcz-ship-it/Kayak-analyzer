@@ -47,8 +47,8 @@ truncated blob. No suite reaches the shell, so the behaviour is only observable 
 
 **How to exercise it:**
 
-1. Change something that persists: the weight / LCG / KG fields (stored under
-   `kayak-analyzer.inputs.v1`), or add a Compare record (`kayak-analyzer.compare.v1`).
+1. Change something that persists: any Settings field — water, units, default conditions,
+   the models folder (all written into the one `settings.json` bag).
 2. Let the write happen, then look at `%APPDATA%\com.kayak.analyzer\`:
 
    | observation | expected |
@@ -67,5 +67,9 @@ corruption and the absence of a stray `.tmp`.
 
 Real shell boot, native dialog, end-to-end solve reproducing the baseline (trim +3.60°, draft
 127.9 mm, bow FB 222.2 / stern FB 22.3 mm, GM 106.9 mm, AVS ≈ 40.7°), `crypto.subtle` under the
-live origin, the roster record written to disk with its `modelHash`, and the web build still
-working in a tab. All in "What is verified" in `docs/notes/tauri-port.md`.
+live origin, and the web build still working in a tab. All in "What is verified" in
+`docs/notes/tauri-port.md`.
+
+Note (2026-12-10): the roster that disk row described is gone — Compare is two live slots and
+nothing persists, so the stored roster is purged once at boot and only the settings bag is
+written to disk.

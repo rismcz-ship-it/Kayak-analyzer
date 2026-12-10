@@ -468,7 +468,7 @@ export default function CompareStage({
           <div className="absolute inset-0 z-10 grid place-items-center bg-page px-6 text-center">
             <div>
               <p className="text-[15px] text-ink">Drop a hull into A and B</p>
-              <p className="mt-1 text-[12px] text-ink-3">or load two saved runs</p>
+              <p className="mt-1 text-[12px] text-ink-3">then set each one's conditions</p>
             </div>
           </div>
         )}
@@ -499,8 +499,8 @@ export default function CompareStage({
                 The hull's volume, beside its dimensions: the one number that
                 says how much boat there is, which is what the overlay used to
                 try and failed to say (it showed a draft, which the table
-                already gives in full). A slot restored from a saved RUN has
-                no mesh in memory, so it shows neither.
+                already gives in full). The overlay is only drawn with a mesh
+                in memory, so a slot without one shows neither.
               */}
               {volume && (
                 <span className="hidden font-mono text-[11px] tabular-nums text-ink-3 lg:inline">

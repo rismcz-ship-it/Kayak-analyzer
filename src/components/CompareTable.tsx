@@ -8,8 +8,8 @@ import { useUnits } from './UnitsProvider'
 import { SLOT_COLORS } from './Viewer3D'
 
 /**
- * One column of the comparison: the record a slot shows, what it displays
- * (`live ?? record.result`), and the conditions THAT PAIR was produced at.
+ * One column of the comparison: the slot's live answer, and the conditions
+ * THAT answer was produced at.
  *
  * `inputs` is deliberately not the slot's editable conditions: an edit moves
  * those without invalidating the answer on screen, so the note - and anything
@@ -18,8 +18,7 @@ import { SLOT_COLORS } from './Viewer3D'
  */
 export interface CompareColumn {
   /**
-   * What the header calls this column: the record's name, or a fresh hull's
-   * file name when the slot was loaded straight from an STL. null = the slot
+   * What the header calls this column: the mesh's file name. null = the slot
    * is empty.
    */
   name: string | null
@@ -184,12 +183,12 @@ function buildSections(
   }
 
   // The one CONDITIONS row: the water each column's displayed answer was
-  // solved in. It reads the column's `inputs` — the conditions the DISPLAYED
-  // result answers to, exactly as `CompareColumn` documents — so a live slot
-  // and a picked record both state the water their own numbers float in. It
-  // never converts: fresh/salt is a KIND, spelled the same in every system,
-  // and a denser water floats the same mass shallower, so a delta is the word
-  // "differs" rather than a signed number.
+  // solved in. It reads the column's `inputs` - the conditions the DISPLAYED
+  // result answers to, exactly as `CompareColumn` documents - so each column
+  // states the water its own numbers float in. It never converts: fresh/salt
+  // is a KIND, spelled the same in every system, and a denser water floats the
+  // same mass shallower, so a delta is the word "differs" rather than a signed
+  // number.
   const waterCell = (inputs: SlotInputs | null): string =>
     inputs === null ? EMPTY : inputs.water === 'salt' ? 'Salt' : 'Fresh'
   const waterRow: MetricRow = {

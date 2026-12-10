@@ -46,8 +46,15 @@
 //     The failure's OTHER route is pinned with it: `write` returns the promise
 //     that settles once the write reached the transport (a rejection for the
 //     caller that awaits it, already-handled for the one that drops it), and
-//     `onFailure` receives the KEY as well as the cause, which is what lets
-//     `App.tsx` tell the roster's refusal from any other settings write.
+//     `onFailure` receives the KEY as well as the cause, which is what lets the
+//     report say which key never reached storage.
+//  4b. REMOVE. `remove` is the write side's mirror and nothing more: the key
+//     leaves the in-memory bag IMMEDIATELY (it is a purge, the app must not go
+//     on reading the value it just deleted), the transport is asked to drop it
+//     behind that through the SAME chain, and its failure is reported exactly
+//     as a write's is - one report, naming the key. The bag it snapshots must
+//     already be without the key, or a later write of the whole bag would put
+//     the deleted value straight back.
 //
 //  5. THE THREE TRANSPORTS. `localTransport` must read what a real
 //     `localStorage` holds and degrade to an empty bag when the API throws
@@ -165,6 +172,10 @@ class FakeStorage {
   }
 
   removeItem(key: string): void {
+    // A disabled storage API refuses `removeItem` exactly as it refuses
+    // `setItem`. Without this the purge's caller watched its own `.catch`
+    // settle over a key that was never removed.
+    if (this.throwOnRead) throw new Error('the storage API is unavailable')
     this.map.delete(key)
   }
 
@@ -432,6 +443,7 @@ console.log('\n=== createStore: a sync store over an async transport ===')
     write: async (bag) => {
       seen.push(bag)
     },
+    remove: async () => {},
   }
   const store = await createStore(transport)
   check(
@@ -446,12 +458,12 @@ console.log('\n=== createStore: a sync store over an async transport ===')
   )
 
   store.write('kayak-analyzer.inputs.v1', '{"weight":80}')
-  store.write('kayak-analyzer.compare.v1', '[]')
+  store.write('kayak-analyzer.settings.v1', '[]')
   check(
     'a write is visible to the very next read, with no await',
     store.read('kayak-analyzer.inputs.v1') === '{"weight":80}' &&
-      store.read('kayak-analyzer.compare.v1') === '[]',
-    `-> ${store.read('kayak-analyzer.inputs.v1')}, ${store.read('kayak-analyzer.compare.v1')}`,
+      store.read('kayak-analyzer.settings.v1') === '[]',
+    `-> ${store.read('kayak-analyzer.inputs.v1')}, ${store.read('kayak-analyzer.settings.v1')}`,
   )
   store.write('kayak-analyzer.inputs.v1', '')
   check(
@@ -471,9 +483,140 @@ console.log('\n=== createStore: a sync store over an async transport ===')
     'the last write carried the whole bag, not one key',
     seen.length === 4 &&
       seen[3]['kayak-analyzer.inputs.v1'] === '{"weight":80}' &&
-      seen[3]['kayak-analyzer.compare.v1'] === '[]' &&
+      seen[3]['kayak-analyzer.settings.v1'] === '[]' &&
       Object.keys(seen[3]).length === 2,
     `last bag: ${bagKeys(seen[3] ?? {})}`,
+  )
+}
+
+// --- 3b. the write side's mirror: remove --------------------------------------
+
+console.log('\n=== createStore: remove is the write side, mirrored ===')
+
+{
+  // A purge is not a write: the value must be gone from memory IMMEDIATELY,
+  // because the app reads through the same store and would otherwise go on
+  // reading a key it had already removed (App.tsx's legacy roster purge is
+  // exactly that caller).
+  const seen: Array<Record<string, string>> = []
+  const removed: string[] = []
+  const transport: SettingsTransport = {
+    read: async () => ({
+      'kayak-analyzer.inputs.v1': '{"weight":75}',
+      'kayak-analyzer.compare.v1': '["run-1"]',
+    }),
+    write: async (bag) => {
+      seen.push(bag)
+    },
+    remove: async (key) => {
+      removed.push(key)
+    },
+  }
+  const store = await createStore(transport)
+  const removal = store.remove('kayak-analyzer.compare.v1')
+  check(
+    'a removal is visible to the very next read, with no await',
+    store.read('kayak-analyzer.compare.v1') === null,
+    `-> ${String(store.read('kayak-analyzer.compare.v1'))}`,
+  )
+  check(
+    'the rest of the bag is untouched',
+    store.read('kayak-analyzer.inputs.v1') === '{"weight":75}',
+    `-> ${String(store.read('kayak-analyzer.inputs.v1'))}`,
+  )
+  await removal
+  check(
+    'the removal reaches the transport as its key',
+    removed.join() === 'kayak-analyzer.compare.v1',
+    `removed: ${removed.join(', ') || 'none'}`,
+  )
+
+  // The one thing that makes a removal a purge rather than a blind write: a
+  // write of the whole bag AFTER it must not resurrect the deleted value. If
+  // the in-memory bag still carried the key, the transport would be handed it
+  // again on the next write and the deletion would last exactly until the next
+  // accepted edit.
+  store.write('kayak-analyzer.inputs.v1', '{"weight":80}')
+  await flush()
+  check(
+    'a later write does not resurrect the removed key',
+    seen.length === 1 && !('kayak-analyzer.compare.v1' in seen[0]),
+    `bag: ${bagKeys(seen[0] ?? {})}`,
+  )
+  check(
+    'the write still carried the key the user edited',
+    seen[0]?.['kayak-analyzer.inputs.v1'] === '{"weight":80}',
+    `bag: ${bagKeys(seen[0] ?? {})}`,
+  )
+}
+
+{
+  // A removal nobody awaited, and one whose transport refuses, are the same
+  // two shapes a write has: the promise carries the failure to a caller that
+  // wants it, `onFailure` hears about the one that does not, and ONE report
+  // names the key.
+  const removed: string[] = []
+  const reported: Array<[string, string]> = []
+  let attempt = 0
+  const transport: SettingsTransport = {
+    read: async () => ({ kept: 'from-disk' }),
+    write: async () => {},
+    remove: async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('cannot remove')
+      removed.push('kept')
+    },
+  }
+  const store = await createStore(transport, (key, cause) => reported.push([key, cause]))
+  await settles(store.remove('kept'))
+  void store.remove('also-kept')
+  await flush()
+  check(
+    'a failed removal is reported to onFailure by its message',
+    reported[0]?.[1] === 'cannot remove',
+    `reported: ${reported.map(([key, cause]) => `${key}=${cause}`).join(' | ') || 'nothing'}`,
+  )
+  check(
+    'the report names the KEY that was being removed',
+    reported.length === 1 && reported[0]?.[0] === 'kept',
+    `keys: ${reported.map(([key]) => key).join(', ') || 'none'}`,
+  )
+  check(
+    'exactly one report per refusal, nothing extra',
+    reported.length === 1,
+    `reports: ${reported.length}`,
+  )
+  check(
+    'the removal after the refusal still reaches the transport',
+    removed.length === 1,
+    `removals: ${removed.length}`,
+  )
+}
+
+{
+  // A removal is a link on the SAME chain, in write order: a write, a removal
+  // and another write must reach the transport in the order the app issued
+  // them, and the removal's snapshot must be without its key - the failure the
+  // old chain-resetting design produced here would be an out-of-order bag.
+  const order: string[] = []
+  const transport: SettingsTransport = {
+    read: async () => ({}),
+    write: async (bag) => {
+      order.push(`write:${bagKeys(bag)}`)
+    },
+    remove: async (key) => {
+      order.push(`remove:${key}`)
+    },
+  }
+  const store = await createStore(transport)
+  store.write('a', '1')
+  store.remove('b')
+  store.write('c', '3')
+  await flush()
+  check(
+    'a removal shares the chain and lands between its writes',
+    order.join(' -> ') === 'write:a -> remove:b -> write:a+c',
+    `order: ${order.join(' -> ') || 'nothing'}`,
   )
 }
 
@@ -489,6 +632,7 @@ console.log('\n=== createStore: a sync store over an async transport ===')
       if (landed.length === 0) await parked
       landed.push(bagKeys(bag))
     },
+    remove: async () => {},
   }
   const store = await createStore(transport)
   store.write('a', '1')
@@ -527,6 +671,7 @@ console.log('\n=== createStore: a sync store over an async transport ===')
       if (attempt === 2) throw 'plain string failure'
       landed.push(bagKeys(bag))
     },
+    remove: async () => {},
   }
   const store = await createStore(transport, (key, cause) => reported.push([key, cause]))
   // The returned promise is AWAITED here as well as ignored below: a caller
@@ -582,6 +727,7 @@ console.log('\n=== createStore: a sync store over an async transport ===')
       if (attempt === 1) throw new Error('denied')
       landed.push('written')
     },
+    remove: async () => {},
   }
   const store = await createStore(transport)
   const refused = await settles(store.write('a', '1'))
@@ -622,6 +768,7 @@ console.log('\n=== createStore: a sync store over an async transport ===')
       if (attempt === 1) throw new Error('first fails')
       landed.push(bagKeys(bag))
     },
+    remove: async () => {},
   }
   const store = await createStore(transport, (key, cause) => {
     reported.push(`${key}=${cause}`)
@@ -657,25 +804,25 @@ console.log('\n=== localTransport: the browser tab, unchanged ===')
 {
   const storage = new FakeStorage()
   storage.map.set('kayak-analyzer.inputs.v1', '{"weight":75}')
-  storage.map.set('kayak-analyzer.compare.v1', '["run-1"]')
+  storage.map.set('kayak-analyzer.settings.v1', '["run-1"]')
   installStorage(storage)
   const bag = await localTransport().read()
   check(
     'reads every key a real localStorage holds',
     Object.keys(bag).length === 2 &&
       bag['kayak-analyzer.inputs.v1'] === '{"weight":75}' &&
-      bag['kayak-analyzer.compare.v1'] === '["run-1"]',
+      bag['kayak-analyzer.settings.v1'] === '["run-1"]',
     `keys: ${bagKeys(bag)}`,
   )
 
   await localTransport().write({
     'kayak-analyzer.inputs.v1': '{"weight":80}',
-    'kayak-analyzer.compare.v1': '["run-2"]',
+    'kayak-analyzer.settings.v1': '["run-2"]',
   })
   check(
     'writes every entry of the bag back',
     storage.map.get('kayak-analyzer.inputs.v1') === '{"weight":80}' &&
-      storage.map.get('kayak-analyzer.compare.v1') === '["run-2"]',
+      storage.map.get('kayak-analyzer.settings.v1') === '["run-2"]',
     `storage: ${storage.map.size} keys`,
   )
   restoreStorage()
@@ -696,17 +843,17 @@ console.log('\n=== localTransport: the browser tab, unchanged ===')
 
 {
   const storage = new FakeStorage()
-  storage.quotaBlocked.add('kayak-analyzer.compare.v1')
+  storage.quotaBlocked.add('kayak-analyzer.settings.v1')
   installStorage(storage)
   const error = await settles(
     localTransport().write({
       'kayak-analyzer.inputs.v1': '{"weight":75}',
-      'kayak-analyzer.compare.v1': '[]',
+      'kayak-analyzer.settings.v1': '[]',
     }),
   )
-  // The refusal must REACH the caller: `App.tsx` classifies this exact throw
-  // into the roster banner, and a transport that swallowed it here (which is
-  // what this one used to do) made that whole banner dead code.
+  // The refusal must REACH the caller: it is what the settings report surfaces
+  // as "settings never reached storage", and a transport that swallowed it here
+  // (which is what this one used to do) would make that report dead code.
   check(
     "a browser tab's quota error propagates to the caller",
     String(error).includes('QuotaExceededError'),
@@ -715,8 +862,45 @@ console.log('\n=== localTransport: the browser tab, unchanged ===')
   check(
     'the keys before the blocked one still land, as setItem left them',
     storage.map.get('kayak-analyzer.inputs.v1') === '{"weight":75}' &&
-      !storage.map.has('kayak-analyzer.compare.v1'),
+      !storage.map.has('kayak-analyzer.settings.v1'),
     `storage: ${bagKeys(Object.fromEntries(storage.map))}`,
+  )
+  restoreStorage()
+}
+
+// --- 4b. the browser removal ---------------------------------------------------
+
+console.log('\n=== localTransport: a purge is one removeItem ===')
+
+{
+  const storage = new FakeStorage()
+  storage.map.set('kayak-analyzer.inputs.v1', '{"weight":75}')
+  storage.map.set('kayak-analyzer.settings.v1', '["run-1"]')
+  installStorage(storage)
+  await localTransport().remove('kayak-analyzer.settings.v1')
+  check(
+    'the key is gone and the rest of the bag is untouched',
+    storage.map.has('kayak-analyzer.settings.v1') === false &&
+      storage.map.get('kayak-analyzer.inputs.v1') === '{"weight":75}' &&
+      storage.map.size === 1,
+    `storage: ${bagKeys(Object.fromEntries(storage.map))}`,
+  )
+  restoreStorage()
+}
+
+{
+  const storage = new FakeStorage()
+  storage.throwOnRead = true
+  installStorage(storage)
+  const error = await settles(localTransport().remove('kayak-analyzer.settings.v1'))
+  // `removeItem` throws on a disabled API exactly as `setItem` does, and the
+  // purge's caller is watching its own `.catch`: a removal that resolved over a
+  // key that was never deleted would leave the stale value in place with
+  // nothing on screen saying so.
+  check(
+    'a disabled storage API propagates the refusal to the caller',
+    String(error).includes('the storage API is unavailable'),
+    `remove -> ${String(error)}`,
   )
   restoreStorage()
 }
@@ -764,7 +948,7 @@ console.log('\n=== diskTransport: one JSON blob behind two fs commands ===')
   answer = () => null
   await diskTransport().write({
     'kayak-analyzer.inputs.v1': '{"weight":75}',
-    'kayak-analyzer.compare.v1': '[]',
+    'kayak-analyzer.settings.v1': '[]',
   })
   const wrote = calls.find((c) => c.cmd === 'write_settings')
   const json = wrote?.args.json
@@ -774,7 +958,7 @@ console.log('\n=== diskTransport: one JSON blob behind two fs commands ===')
       JSON.stringify(JSON.parse(json)) ===
         JSON.stringify({
           'kayak-analyzer.inputs.v1': '{"weight":75}',
-          'kayak-analyzer.compare.v1': '[]',
+          'kayak-analyzer.settings.v1': '[]',
         }),
     `json=${String(json)}`,
   )
@@ -782,6 +966,52 @@ console.log('\n=== diskTransport: one JSON blob behind two fs commands ===')
     'the write path never reads the blob first',
     calls.every((c) => c.cmd !== 'read_settings'),
     `invokes: ${calls.map((c) => c.cmd).join(', ')}`,
+  )
+}
+
+{
+  // There is no `remove_key` in the shell and no need for one: the bag already
+  // crosses whole in both directions, so removing a key is a write of the same
+  // bag without it. The read is FRESH because the caller's own copy could be
+  // stale - a removal that wrote back an in-memory bag would silently delete
+  // whatever had been written since.
+  shell(true)
+  answer = () =>
+    JSON.stringify({
+      'kayak-analyzer.inputs.v1': '{"weight":75}',
+      'kayak-analyzer.settings.v1': '["run-1"]',
+      'kayak-analyzer.compare.v1': '["legacy"]',
+    })
+  await diskTransport().remove('kayak-analyzer.compare.v1')
+  const wrote = calls.filter((c) => c.cmd === 'write_settings')
+  const json = JSON.parse(String(wrote[0]?.args.json))
+  check(
+    'a removal writes the whole bag back without the key',
+    Object.keys(json).length === 2 &&
+      json['kayak-analyzer.inputs.v1'] === '{"weight":75}' &&
+      json['kayak-analyzer.settings.v1'] === '["run-1"]' &&
+      !('kayak-analyzer.compare.v1' in json),
+    `json=${String(wrote[0]?.args.json)}`,
+  )
+  check(
+    'the read is fresh, not a replay of a cached bag',
+    calls.filter((c) => c.cmd === 'read_settings').length === 1,
+    `invokes: ${calls.map((c) => c.cmd).join(' -> ')}`,
+  )
+}
+
+// No blob, an unparseable one and a payload that is not a bag: there is no
+// key to remove from any of them, so the purge is a NO-OP that RESOLVES -
+// a first run has nothing stale in it, and reporting a failure for it would
+// put a warning on screen for a user who never had the key at all.
+for (const text of [null, 'null', '42', '"text"', '{"broken":', '[]', '["bag"]']) {
+  shell(true)
+  answer = () => text
+  const error = await settles(diskTransport().remove('kayak-analyzer.compare.v1'))
+  check(
+    `an unreadable blob (${JSON.stringify(text)}) removes nothing and does not fail`,
+    error === undefined && calls.every((c) => c.cmd !== 'write_settings'),
+    `remove -> ${String(error)}, invokes: ${calls.map((c) => c.cmd).join(', ') || 'none'}`,
   )
 }
 
@@ -809,9 +1039,35 @@ console.log('\n=== loadSettingsStore: the store the app actually boots with ==='
 }
 
 {
-  // The boot's own failure report carries the KEY, which is what lets `App`
-  // send a roster refusal to the classified banner and every other key to the
-  // general one.
+  // THE boot-time purge: the store the app actually boots with is the one that
+  // removes a legacy key a user still has in storage, so it has to go through
+  // the SAME chain - `write` and `remove` must not race each other onto the
+  // blob. The answer here leaves no roster key at all, so the removal is a
+  // no-op and the settings the boot just wrote must still be there.
+  shell(true)
+  answer = () => JSON.stringify({ 'kayak-analyzer.inputs.v1': 'from-disk' })
+  const store = await loadSettingsStore()
+  const purge = store.remove('kayak-analyzer.compare.v1')
+  check(
+    'a purged key reads null on the very next read',
+    store.read('kayak-analyzer.compare.v1') === null,
+    `-> ${String(store.read('kayak-analyzer.compare.v1'))}`,
+  )
+  await purge
+  const after = calls.filter((c) => c.cmd === 'write_settings')
+  check(
+    'the purge leaves every other key in the blob',
+    after.length === 1 &&
+      JSON.parse(String(after[0]?.args.json))['kayak-analyzer.inputs.v1'] === 'from-disk' &&
+      !('kayak-analyzer.compare.v1' in JSON.parse(String(after[0]?.args.json))),
+    `json=${String(after[0]?.args.json)}`,
+  )
+}
+
+{
+  // The boot's own failure report carries the KEY, which is what lets the
+  // report say which key never reached storage: there is one warning for
+  // every key now, and it has to name the key.
   shell(true)
   answer = () => {
     throw new Error('the shell refused the write')
@@ -831,26 +1087,26 @@ console.log('\n=== loadSettingsStore: the store the app actually boots with ==='
 
 {
   const storage = new FakeStorage()
-  storage.map.set('kayak-analyzer.compare.v1', '["from-storage"]')
+  storage.map.set('kayak-analyzer.settings.v1', '["from-storage"]')
   installStorage(storage)
   shell(false)
   const store = await loadSettingsStore()
   check(
     'in a tab the boot store reads localStorage',
-    store.read('kayak-analyzer.compare.v1') === '["from-storage"]',
-    `-> ${store.read('kayak-analyzer.compare.v1')}`,
+    store.read('kayak-analyzer.settings.v1') === '["from-storage"]',
+    `-> ${store.read('kayak-analyzer.settings.v1')}`,
   )
-  store.write('kayak-analyzer.compare.v1', '["written-from-tab"]')
+  store.write('kayak-analyzer.settings.v1', '["written-from-tab"]')
   check(
     'a tab boot-store write is visible to the next read, with no await',
-    store.read('kayak-analyzer.compare.v1') === '["written-from-tab"]',
-    `-> ${store.read('kayak-analyzer.compare.v1')}`,
+    store.read('kayak-analyzer.settings.v1') === '["written-from-tab"]',
+    `-> ${store.read('kayak-analyzer.settings.v1')}`,
   )
   await flush()
   check(
     'the same write lands in localStorage once the transport runs',
-    storage.map.get('kayak-analyzer.compare.v1') === '["written-from-tab"]',
-    `-> ${storage.map.get('kayak-analyzer.compare.v1')}`,
+    storage.map.get('kayak-analyzer.settings.v1') === '["written-from-tab"]',
+    `-> ${storage.map.get('kayak-analyzer.settings.v1')}`,
   )
   restoreStorage()
 }

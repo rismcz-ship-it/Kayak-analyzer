@@ -29,8 +29,9 @@
  *
  * **A units change cannot fire the flag, and that is structural rather than
  * checked.** `SlotInputs` carries the five conditions a solve consumes and
- * nothing else: no unit system, because storage, the solver and the record are
- * mm/kg in every session and the unit system only re-spells the field.
+ * nothing else: no unit system, because storage, the solver and a run's
+ * conditions are mm/kg in every session and the unit system only re-spells the
+ * field.
  * Re-spelling a field parses back to within one display step, so the inherited
  * tolerance covers the round trip — `verify-analysis-currency.ts` asserts both
  * halves (the field set has no unit field; a metric→imperial→metric round trip

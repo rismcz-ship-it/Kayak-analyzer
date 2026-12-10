@@ -120,9 +120,9 @@ fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
 
 /**
  * The whole settings blob as one string, or `null` when there is no file yet.
- * The blob is OPAQUE here: it is the frontend's storage keys (inputs, the
- * Compare roster) mapped into one JSON object, so a schema change to the app's
- * storage needs no change in this file.
+ * The blob is OPAQUE here: it is the frontend's own storage keys mapped into
+ * one JSON object, so a schema change to the app's storage needs no change in
+ * this file.
  */
 #[tauri::command]
 fn read_settings(app: AppHandle) -> Result<Option<String>, String> {
@@ -140,7 +140,7 @@ fn read_settings(app: AppHandle) -> Result<Option<String>, String> {
  *
  * `fs::write` on the target truncates it in place, so a crash or a full disk
  * part-way through would leave a truncated settings file behind - and this one
- * file is the user's whole saved state (inputs and the Compare roster). A
+ * file is the user's whole saved state. A
  * rename replaces it in one step instead, so the file on disk is either the old
  * blob or the new one, never half of either.
  */

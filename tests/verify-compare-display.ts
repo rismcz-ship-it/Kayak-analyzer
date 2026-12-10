@@ -5,66 +5,40 @@
 // Both are pure TEXT that the table and the overlay render, and both were
 // wrong in ways a browser check would not catch:
 //
-//   1. The AVS cell read "not within 0°" for a record whose run carried NO
-//      GZ curve at all — an imported record whose document omits the
-//      optional `gz_curve`. That is a stability claim ("the righting arm did
-//      not vanish within 0°") about a curve that was never sampled, so the
-//      cell must read "—" instead. A curve that WAS sampled and never had a
+//   1. The AVS cell read "not within 0°" for a curve with NO samples at all —
+//      a slot whose run had not produced one. That is a stability claim ("the
+//      righting arm did not vanish within 0°") about a sweep that never ran, so
+//      the cell must read "—" instead. A curve that WAS sampled and never had a
 //      positive arm is a different case, and says so in its own words.
 //
 //   2. The overlay caption said "Both hulls sit on one shared waterline" over
 //      an overlay that could hold one hull, or none — and a hull that was
 //      loaded but not solved yet simply did not appear, with nothing on
-//      screen saying why. It also counted a hull as solved from its RESULT
-//      alone, so a record whose STL was not in memory (the state straight
-//      after a reload, or after an import) read as two solved hulls over an
-//      empty 3D view. The caption is now built from what the overlay DRAWS,
-//      which needs BOTH an STL and a result.
+//      screen saying why. The caption is built from what the overlay DRAWS
+//      (an STL in memory AND a result to pose it with), and with the roster
+//      gone a result in a slot is always that slot's OWN live solve — so a
+//      drawn hull is now always the solved hull, and the shared-waterline line
+//      belongs to two of them and to nothing else.
 //
-//   3. And a DRAWN hull is not automatically a SOLVED one: a slot can keep a
-//      record's snapshot on screen over a re-picked, different STL until the
-//      new hull's own solve lands, so its picture was posed with numbers
-//      solved from another hull while the caption said "the deeper hull
-//      floats lower". The fifth state, `foreign-pose`, is drawn-but-not-
-//      solved, and the shared-waterline line belongs to two SOLVED hulls
-//      only.
-//
-//   4. That fifth state had a hole in it: the test required a NON-EMPTY mesh
-//      hash, so a file the page could not hash at all (no `crypto.subtle` - a
-//      plain-HTTP origin) fell through to `shown` and the caption claimed two
-//      solved hulls on one waterline over an unidentified file. An empty hash
-//      is not a match; `poseIsForeign` now owns the rule for both call sites,
-//      and section 2d pins it.
-//
-//   5. The name over the numbers had the same shape of lie: after a "Use
-//      anyway" re-pick the record stayed picked, so the table header and the
-//      panel title kept the record's file name over a different hull's live
-//      answer. `displayedName` / `displayedModelHash` own that rule for the
-//      columns, the panel and the export, and section 3 pins it.
-//
-//   6. And the Difference block read the same lie in a whole sentence: its
-//      bars, its two GZ curves, its A - B delta column and its verdict ("A
-//      floats stiffer", "36.6 mm more initial stability") come from the two
-//      answers on screen, which during every edit belong to a solve that has
-//      already finished. The table's header said "(re-solving)" over those
-//      very numbers while the block ahead of them presented them as the
-//      current comparison, so the block now names the column that is behind
-//      (`differenceStaleNote`, section 4). What the note CLAIMS follows what
+//   3. The Difference block read its own lie in a whole sentence: its bars, its
+//      two GZ curves, its A - B delta column and its verdict ("A floats
+//      stiffer", "36.6 mm more initial stability") come from the two answers
+//      on screen, which during every edit belong to a solve that has already
+//      finished. The table's header said "(re-solving)" over those very numbers
+//      while the block ahead of them presented them as the current comparison,
+//      so the block now names the column that is behind
+//      (`differenceStaleNote`, section 3). What the note CLAIMS follows what
 //      else is on screen: one column behind does not mean the other slot is
 //      empty, and with a second answer displayed the delta column and the
-//      verdict are drawn from the pair - so the note has to claim them, and
-//      to say they mix. Section 5 renders the real block, drives the flag the
+//      verdict are drawn from the pair - so the note has to claim them, and to
+//      say they mix. Section 4 renders the real block, drives the flag the
 //      table reads (`columnStale`) through it, and reads the call site,
 //      because pinning a string factory proves nothing about the wiring that
 //      puts it on screen: with the props deleted, or both wired to the same
 //      column, every string check here still passes.
 //
-//   7. And Task 5 put a unit system under this module's two number-carrying
-//      folds - `differenceRows` and `differenceVerdict` - without one
-//      assertion over either: the suite drove the stale note, which is the
-//      part with no numbers in it. A bound readout called with the wrong
-//      session is exactly where a wrong label is invisible, because "4.2 mm"
-//      and "4.2 in" are both plausible numbers. Section 6 runs both folds in
+//   4. And a unit system sits under this module's two number-carrying folds —
+//      `differenceRows` and `differenceVerdict` — so section 5 runs both in
 //      metric and imperial and pins the one rule that makes a spelling safe:
 //      the strings move, the raw values the bars are scaled from do not, and
 //      the threshold that decides whether a clause exists is judged on them.
@@ -73,15 +47,7 @@
 
 import { readFileSync } from 'node:fs'
 import * as React from 'react'
-import {
-  avsCellText,
-  compareOverlayCaption,
-  displayedModelHash,
-  displayedName,
-  poseIsForeign,
-  recordConditionLabel,
-  type SlotInputs,
-} from '../src/lib/compare.js'
+import { avsCellText, compareOverlayCaption, type SlotInputs } from '../src/lib/compare.js'
 import {
   type DifferenceRow,
   differenceRows,
@@ -90,10 +56,11 @@ import {
 } from '../src/lib/compare-difference.js'
 import { gzMarks } from '../src/lib/gz-marks.js'
 import type { GZPoint, TrimSolveResult } from '../src/lib/hydrostatics.js'
-import { SHA256_HEX_PATTERN } from '../src/lib/model-hash.js'
 
 let failures = 0
+let checks = 0
 function check(ok: boolean, label: string, detail = ''): void {
+  checks++
   if (ok) {
     console.log(`  ok   ${label}`)
   } else {
@@ -111,9 +78,8 @@ const curve = (pairs: [number, number][]): GZPoint[] =>
 console.log('\n=== the AVS cell ===')
 
 {
-  // The imported-record case: the run-record format's `gz_curve` is optional,
-  // so a document without one imports as a record with NO curve. There is
-  // nothing to read, and "not within 0°" claims a sweep that never ran.
+  // The unsampled case: a slot with no curve at all. There is nothing to read,
+  // and "not within 0°" claims a sweep that never ran.
   const empty = avsCellText(gzMarks([]))
   check(empty === '—', 'a curve with no samples reads as an em dash', empty)
   check(!empty.includes('not within'), 'an unsampled curve claims no sweep', empty)
@@ -171,7 +137,7 @@ console.log('\n=== the AVS cell ===')
 console.log('\n=== the overlay caption ===')
 
 /** Shorthand for the slot states the caption is built from. */
-type Slot = 'empty' | 'loaded' | 'shown' | 'record-only' | 'foreign-pose'
+type Slot = 'empty' | 'loaded' | 'shown'
 const BOTH_LINE = 'Both hulls sit on one shared waterline — the deeper hull floats lower.'
 
 {
@@ -222,179 +188,31 @@ const BOTH_LINE = 'Both hulls sit on one shared waterline — the deeper hull fl
   const mixed = compareOverlayCaption({ a: 'shown', b: 'loaded' })
   check(mixed.includes('Slot B'), 'the unsolved slot is named', mixed)
   check(mixed.includes('One hull'), 'the solved hull is counted honestly', mixed)
+
+  // The mirrored shape, so neither slot's fact depends on which side it is on.
+  const mirrored = compareOverlayCaption({ a: 'loaded', b: 'shown' })
+  check(mirrored.includes('Slot A'), 'the mirrored unsolved slot is named', mirrored)
+  check(mirrored.includes('One hull'), 'the mirrored solved hull is counted', mirrored)
 }
 
-// --- 2b. the caption describes what is DRAWN, not what exists -----------------
-//
-// The overlay draws a hull only when a slot holds BOTH an STL and a result, so
-// a record whose STL is not in memory — a reloaded roster, or a fresh import —
-// contributes nothing to the picture. Counting it as solved put "Both hulls
-// sit on one shared waterline" over an empty canvas, which is the exact claim
-// this caption exists to stop.
-
-console.log('\n=== the caption reads the drawn hulls ===')
-
-{
-  // One record-only, one empty: the primary import state. Nothing is drawn.
-  const recordOnly = compareOverlayCaption({ a: 'record-only', b: 'empty' })
-  check(
-    recordOnly.includes("Slot A's numbers are shown, but its STL is not loaded."),
-    'a record with no STL says its numbers are shown without its hull',
-    recordOnly,
-  )
-  check(
-    !recordOnly.includes('One hull is solved'),
-    'a record-only slot is not counted as a solved hull',
-    recordOnly,
-  )
-  check(!recordOnly.includes('Both hulls'), 'one record-only slot is not "both hulls"', recordOnly)
-  check(
-    recordOnly.includes('Load an STL into Slot B'),
-    'the empty slot is still asked for its STL',
-    recordOnly,
-  )
-
-  // Both records, no STLs: the state right after a reload. An empty 3D view.
-  const bothRecordOnly = compareOverlayCaption({ a: 'record-only', b: 'record-only' })
-  check(
-    bothRecordOnly.includes("Slot A's numbers are shown, but its STL is not loaded.") &&
-      bothRecordOnly.includes("Slot B's numbers are shown, but its STL is not loaded."),
-    'both record-only slots are described',
-    bothRecordOnly,
-  )
-  check(
-    bothRecordOnly !== BOTH_LINE,
-    'two record-only slots NEVER claim the shared waterline',
-    bothRecordOnly,
-  )
-  check(
-    !bothRecordOnly.includes('Both hulls'),
-    'two record-only slots do not claim "both hulls"',
-    bothRecordOnly,
-  )
-
-  // A record-only slot beside a drawn one: one hull on screen, and the other's
-  // numbers without its geometry.
-  const mixed = compareOverlayCaption({ a: 'shown', b: 'record-only' })
-  check(mixed.includes('One hull is solved'), 'the drawn hull is counted', mixed)
-  check(
-    mixed.includes("Slot B's numbers are shown, but its STL is not loaded."),
-    'the record-only slot is described rather than counted',
-    mixed,
-  )
-
-  const mirrored = compareOverlayCaption({ a: 'record-only', b: 'shown' })
-  check(mirrored.includes('One hull is solved'), 'the drawn hull is counted in B', mirrored)
-  check(
-    mirrored.includes("Slot A's numbers are shown, but its STL is not loaded."),
-    'the record-only slot is described rather than counted in A',
-    mirrored,
-  )
-
-  // An empty slot beside a record-only one is still worth asking for.
-  const emptyBesideRecord = compareOverlayCaption({ a: 'empty', b: 'record-only' })
-  check(
-    emptyBesideRecord.includes('Load an STL into Slot A'),
-    'an empty slot is asked for its STL beside a record',
-    emptyBesideRecord,
-  )
-  check(
-    !emptyBesideRecord.includes('One hull is solved'),
-    'a record beside an empty slot is not a solved hull',
-    emptyBesideRecord,
-  )
-}
-
-// --- 2d. drawn is not solved: a hull posed with ANOTHER hull's numbers ---------
-//
-// A slot holding record R can draw a DIFFERENT STL: the re-pick keeps the
-// record's snapshot on screen until the new hull's own solve lands. The picture
-// is real, but the pose on it was solved from R's hull - so counting that pair
-// as two solved hulls would put "the deeper hull floats lower" over a
-// comparison of one hull with another hull's answer, and it contradicted the
-// slot's own note ("the numbers above are that record's, posed on the file
-// below").
-
-console.log('\n=== a drawn hull is not a solved hull ===')
-
-{
-  // One solved, one foreign: one hull's own solve beside one hull drawn under
-  // another hull's numbers.
-  const mixed = compareOverlayCaption({ a: 'shown', b: 'foreign-pose' })
-  check(
-    mixed.includes('One hull is solved'),
-    'a foreign pose next to a solved hull counts only the solved one',
-    mixed,
-  )
-  check(mixed.includes('Slot B'), 'the foreign slot is named', mixed)
-  check(
-    mixed.includes('not known to be'),
-    'the foreign slot says its numbers are not known to describe this hull',
-    mixed,
-  )
-  check(
-    mixed !== BOTH_LINE && !mixed.includes('Both hulls'),
-    'a foreign pose next to a solved hull is not "both hulls"',
-    mixed,
-  )
-
-  // Two foreign poses: two hulls on screen, neither one's own answer, and the
-  // shared-waterline line - whose order comes from the numbers - must stay off.
-  const bothForeign = compareOverlayCaption({ a: 'foreign-pose', b: 'foreign-pose' })
-  check(
-    bothForeign.includes('Slot A') && bothForeign.includes('Slot B'),
-    'both foreign slots are described',
-    bothForeign,
-  )
-  check(
-    bothForeign !== BOTH_LINE && !bothForeign.includes('Both hulls'),
-    'two foreign poses never claim the shared waterline',
-    bothForeign,
-  )
-
-  // A foreign pose is DRAWN, so it is not asked for its STL the way a
-  // record-only slot is - the file is on screen, it is the numbers that are
-  // someone else's.
-  const foreignBesideRecord = compareOverlayCaption({ a: 'foreign-pose', b: 'record-only' })
-  check(
-    !foreignBesideRecord.includes('Load an STL into Slot A'),
-    'a drawn foreign pose is not asked for an STL',
-    foreignBesideRecord,
-  )
-  check(
-    !foreignBesideRecord.includes('One hull is solved'),
-    'a foreign pose is not counted as a solved hull',
-    foreignBesideRecord,
-  )
-  check(
-    foreignBesideRecord.includes("Slot B's numbers are shown, but its STL is not loaded."),
-    'the record-only slot is still described beside a foreign pose',
-    foreignBesideRecord,
-  )
-}
-
-// --- 2c. the sweep: every combination, one invariant -------------------------
+// --- 2b. the caption invariant sweep: every live combination ------------------
 //
 // Whatever the pair of states, the caption may only claim a hull is solved when
-// that hull's OWN answer is on screen. DRAWN and SOLVED are different counts -
-// a `foreign-pose` slot is drawn - so the sweep keeps them apart: the count
-// that licenses "One hull is solved" and the shared-waterline line is the
-// SOLVED one, and every foreign pose is named as foreign so another hull's
-// numbers can never pass as this one's.
+// that hull's OWN answer is on screen. With the roster gone there is no other
+// kind of result a slot can hold, so the sweep is over the three live states -
+// and it still pins the one invariant every sentence hands to the user.
 
 console.log('\n=== the caption invariant sweep ===')
 
 {
-  const slots: Slot[] = ['empty', 'loaded', 'shown', 'record-only', 'foreign-pose']
+  const slots: Slot[] = ['empty', 'loaded', 'shown']
   const solved = (view: Slot) => (view === 'shown' ? 1 : 0)
-  const foreign = (view: Slot) => (view === 'foreign-pose' ? 1 : 0)
   let cases = 0
   let bad = 0
   for (const a of slots) {
     for (const b of slots) {
       const text = compareOverlayCaption({ a, b })
       const solvedCount = solved(a) + solved(b)
-      const foreignCount = foreign(a) + foreign(b)
       cases++
       const claimsBoth = text.includes('Both hulls')
       const claimsOne = text.includes('One hull is solved')
@@ -416,21 +234,18 @@ console.log('\n=== the caption invariant sweep ===')
         bad++
         console.log(`  FAIL ${a}+${b} — nothing solved, caption says one hull is: ${text}`)
       }
-      // A foreign pose IS drawn, so the caption names it; and it says the
-      // numbers are not known to be this hull's, which is the whole point of
-      // the state.
+      // An unsolved slot with an STL in memory is NAMED, not counted.
       for (const [label, view] of [
         ['A', a],
         ['B', b],
       ] as Array<[string, Slot]>) {
-        if (view === 'foreign-pose' && !text.includes(`Slot ${label}'s STL is drawn`)) {
+        if (
+          view === 'loaded' &&
+          !text.includes(`Slot ${label}'s STL is loaded but not drawn yet`)
+        ) {
           bad++
-          console.log(`  FAIL ${a}+${b} — Slot ${label} is foreign but unnamed: ${text}`)
+          console.log(`  FAIL ${a}+${b} — Slot ${label} is loaded but unnamed: ${text}`)
         }
-      }
-      if (foreignCount === 0 && text.includes('not known to be')) {
-        bad++
-        console.log(`  FAIL ${a}+${b} — no foreign pose, caption says one: ${text}`)
       }
       if (text.trim() === '') {
         bad++
@@ -442,148 +257,7 @@ console.log('\n=== the caption invariant sweep ===')
   check(bad === 0, `all ${cases} slot combinations caption what they draw`, `${bad} bad`)
 }
 
-// --- 2d. the foreign-pose predicate: an unhashed mesh is not a match -------
-
-console.log('\n=== the foreign-pose predicate ===')
-
-{
-  // The overlay's slot state and the panel's note both come from this one
-  // predicate, and the EMPTY-hash rule is what keeps the shared-waterline line
-  // honest. A page with no `crypto.subtle` (a plain-HTTP origin) cannot hash an
-  // STL at all - `Upload.tsx` stores '' and raises SECURE_CONTEXT_ERROR - and
-  // "the hashes agree" can never be established for such a file. Treating that
-  // as a MATCH is the regression this section pins: import a run (its record
-  // carries a real hash), load any STL into that slot, and the caption claimed
-  // two solved hulls on one waterline over a file nothing identified.
-  const A = 'a'.repeat(64)
-  const B = 'b'.repeat(64)
-  check(poseIsForeign(null, A, false) === false, 'no mesh in memory is not a foreign pose')
-  check(poseIsForeign(A, A, false) === false, "the record's own hull is not a foreign pose")
-  check(poseIsForeign(B, A, false), 'a different hash is a foreign pose')
-  check(
-    poseIsForeign('', A, false),
-    "an unhashed mesh is NOT the record's hull either - an empty hash is not a match",
-  )
-  check(poseIsForeign('', null, false) === false, 'no record to mismatch means no foreign pose')
-  check(
-    poseIsForeign(B, A, true) === false,
-    'a live answer belongs to the mesh in memory, so it is never foreign',
-  )
-  // The reason "two empty hashes" cannot happen: `recordFromSolve` and the
-  // import both gate modelHash on the SHA-256 pattern, so a stored record
-  // always carries a real one and only the MESH's hash can be empty.
-  check(
-    SHA256_HEX_PATTERN.test(A) && !SHA256_HEX_PATTERN.test(''),
-    "a record's hash is never the empty one, so an empty match cannot arise",
-  )
-}
-
-// --- 3. the caption's NAME rule: the live answer's own mesh names it ---------
-
-console.log('\n=== the displayed name is the hull the numbers describe ===')
-
-{
-  // The re-pick path's "Use anyway" keeps the record picked while a DIFFERENT
-  // mesh is in the slot. Once that mesh's live answer lands, the column and
-  // the panel show ITS numbers, so they must carry ITS name and hash - the
-  // record's name over them was a real mislabel (a box hull's draft under
-  // "test-kayak.stl"). Export already read the mesh first; these helpers are
-  // that rule for every caption.
-  const rec = { name: 'test-kayak.stl', modelHash: 'a'.repeat(64) }
-  const own = { fileName: 'box-hull.stl', sha256Hex: 'b'.repeat(64) }
-  const empty = { live: null, mesh: null }
-
-  check(displayedName({ live: {}, mesh: own }, rec) === 'box-hull.stl', 'live: the mesh names it')
-  check(
-    displayedModelHash({ live: {}, mesh: own }, rec) === own.sha256Hex,
-    'live: the mesh hash pairs with it',
-  )
-  check(
-    displayedName({ live: null, mesh: own }, rec) === 'test-kayak.stl',
-    'record-only: the record names it',
-  )
-  check(
-    displayedModelHash({ live: null, mesh: own }, rec) === rec.modelHash,
-    'record-only: the record hash pairs with it',
-  )
-  check(displayedName(empty, null) === null, 'empty slot: no name')
-  check(displayedModelHash(empty, null) === null, 'empty slot: no hash')
-  check(
-    displayedName({ live: null, mesh: own }, null) === 'box-hull.stl',
-    'mesh only: its file name',
-  )
-
-  // F3: the picker's second line. Two runs of one hull used to render
-  // identically, so the conditions are what tells them apart.
-  check(
-    recordConditionLabel({
-      weightKg: 75,
-      lcgPctLwl: 52,
-      kgMm: 280,
-      heelDeg: 0,
-      water: 'fresh',
-    }) === '75 kg · LCG 52% · KG 280 mm',
-    'the roster label carries the conditions',
-  )
-  check(
-    recordConditionLabel({
-      weightKg: 85,
-      lcgPctLwl: 52,
-      kgMm: 280,
-      heelDeg: 10,
-      water: 'fresh',
-    }) === '85 kg · LCG 52% · KG 280 mm · heel +10°',
-    'two runs of one hull differ in their label',
-  )
-  // The water is a condition too, so it joins the label when it is salt: fresh
-  // stays unmarked exactly like heel 0 does, and the clause is what tells two
-  // runs of one hull apart when the water alone changed the answer.
-  check(
-    recordConditionLabel({
-      weightKg: 85,
-      lcgPctLwl: 52,
-      kgMm: 280,
-      heelDeg: 10,
-      water: 'salt',
-    }) === '85 kg · LCG 52% · KG 280 mm · heel +10° · in salt water',
-    'a salt run says so in its label',
-  )
-  // And a record written before water became a condition carries no water key
-  // at all. The roster's restore path normalises those to fresh, but this
-  // function is exported on its own, so a missing key must not read as the
-  // denser water — the label is what a user reads the answer's conditions from.
-  check(
-    recordConditionLabel({
-      weightKg: 75,
-      lcgPctLwl: 52,
-      kgMm: 280,
-      heelDeg: 0,
-    } as unknown as SlotInputs) === '75 kg · LCG 52% · KG 280 mm',
-    'a water-less record labels as fresh',
-  )
-  // The unit is a SPELLING of the stored snapshot, never a condition: the record
-  // keeps kg/mm and the label re-reads it in the session's unit - at the one
-  // decimal every other readout defaults to, so a roster line and a panel cannot
-  // spell one number two ways - while LCG stays a percentage in both, the
-  // separator stays the middle dot, and the metric spellings above are unchanged.
-  // A session that switches to imperial must not re-render one hull's conditions
-  // as if they were another run's.
-  check(
-    recordConditionLabel(
-      {
-        weightKg: 75,
-        lcgPctLwl: 52,
-        kgMm: 280,
-        heelDeg: 0,
-        water: 'fresh',
-      },
-      'imperial',
-    ) === '165.3 lb · LCG 52% · KG 11 in',
-    'an imperial session re-spells the same label',
-  )
-}
-
-// --- 4. the Difference block's stale note -------------------------------------
+// --- 3. the Difference block's stale note -------------------------------------
 
 console.log('\n=== the Difference block names the column that is behind ===')
 
@@ -768,12 +442,12 @@ console.log('\n=== the Difference block names the column that is behind ===')
   check(onlyA?.includes(' — ') === true, 'the same separator in the one-sided wording', onlyA ?? '')
 }
 
-// --- 5. the wiring: the block renders it, and the caller passes the flags -----
+// --- 4. the wiring: the block renders it, and the caller passes the flags -----
 
 console.log('\n=== the note reaches the screen, and the flags are the ones the table reads ===')
 
 // A pinned string factory proves nothing about the wiring. Delete the props,
-// or wire both to the same column, and every string check in section 4 still
+// or wire both to the same column, and every string check in section 3 still
 // passes - which is exactly the regression this change exists to prevent. So
 // render the real block, then read the real call site - and this time drive
 // the block with the flag the table actually reads, computed by `columnStale`
@@ -868,7 +542,7 @@ check(
 )
 // React's static markup escapes the apostrophe into its HTML entity, so the
 // string the DOM sees is not the plain one. The wording itself is pinned
-// unescaped in section 4, once; the checks below read the markup as it is
+// unescaped in section 3, once; the checks below read the markup as it is
 // rendered.
 check(
   staleMarkup.includes('B&#x27;s current answer') !== true,
@@ -919,7 +593,6 @@ const inputs75: SlotInputs = { weightKg: 75, lcgPctLwl: 52, kgMm: 280, heelDeg: 
 const inputs80: SlotInputs = { weightKg: 80, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
 const inputs90: SlotInputs = { weightKg: 90, lcgPctLwl: 52, kgMm: 280, heelDeg: 0, water: 'fresh' }
 const slotA = {
-  recordId: null,
   mesh: null,
   inputs: inputs90,
   live: staleResult,
@@ -930,7 +603,6 @@ const slotA = {
   pickSeq: 0,
 }
 const slotB = {
-  recordId: null,
   mesh: null,
   inputs: inputs80,
   live: liveResult,
@@ -948,10 +620,11 @@ check(columnStale(slotB) === false, 'columnStale: an unedited column is current'
 // than recency.
 check(columnStale({ ...slotB, solving: true }) === true, 'columnStale: an in-flight solve is stale')
 // A slot with no live answer at all is never stale: `columnIsStale` reads
-// false without one, so a record snapshot on screen carries no marker.
+// false without one, so nothing on screen carries a marker for an answer
+// that was never shown.
 check(
   columnStale({ ...slotB, live: null, liveInputs: null }) === false,
-  'columnStale: a record snapshot with no live answer is not stale',
+  'columnStale: a slot with no answer is not stale',
 )
 const wiredMarkup = renderBlock(columnStale(slotA), columnStale(slotB), staleResult, liveResult)
 check(
@@ -981,11 +654,11 @@ check(
   'the block derives the note from its two props and what is on screen',
 )
 
-// --- 6. the Difference rows and verdict, in both unit systems ------------------
+// --- 5. the Difference rows and verdict, in both unit systems ------------------
 
 console.log('\n=== the Difference rows and verdict in metric and imperial ===')
 
-// Sections 1-5 drove `differenceStaleNote`, which is the one part of
+// Sections 1-4 drove `differenceStaleNote`, which is the one part of
 // `compare-difference.ts` with no numbers in it. The two folds that DO carry
 // numbers take the session's unit system, and nothing here reached either of
 // them until this section. What a unit system must move is the STRING and
@@ -1161,6 +834,8 @@ for (const row of differenceRows(staleResult, null, 'imperial')) {
 }
 
 console.log(
-  failures === 0 ? '\nALL DISPLAY CHECKS PASSED' : `\n${failures} DISPLAY CHECK(S) FAILED`,
+  failures === 0
+    ? `\nALL ${checks} DISPLAY CHECKS PASSED`
+    : `\n${failures} of ${checks} DISPLAY CHECK(S) FAILED`,
 )
 process.exit(failures === 0 ? 0 : 1)

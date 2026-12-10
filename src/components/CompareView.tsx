@@ -1,15 +1,11 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from 'react'
 import {
   type CompareOverlaySlot,
   columnIsStale,
   compareOverlayCaption,
   conditionsDiffer,
-  displayedName,
   inputsProblem,
   inputsUsable,
-  poseIsForeign,
-  type RunRecord,
-  recordConditionLabel,
   type SlotInputs,
 } from '../lib/compare'
 import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
@@ -21,13 +17,13 @@ import CompareStage from './CompareStage'
 import CompareTable, { type CompareColumn } from './CompareTable'
 import SlotPanel from './SlotPanel'
 import { useUnits } from './UnitsProvider'
-import { type LoadedMesh, rememberMesh } from './Upload'
-import { SLOT_COLORS } from './Viewer3D'
+import type { LoadedMesh } from './Upload'
 
 /**
- * The Compare tab: two live slots over one shared water surface, the
- * difference between them, and the only Compare state that outlives a reload
- * is the roster, which its parent owns.
+ * The Compare tab: two live slots over one shared water surface, and the
+ * difference between them. Nothing here outlives a reload — the roster that
+ * used to sit in this tab was removed, so a slot holds its STL, its own
+ * conditions and its own live solve, and nothing else.
  *
  * What lives here rather than in the panels:
  *
@@ -38,7 +34,7 @@ import { SLOT_COLORS } from './Viewer3D'
  *  - the slot logic over ONE session-wide geometry cache, which App owns and
  *    shares with the home tab (keyed by the STL's hash): a slot shows the
  *    stage when it has its mesh, and shows its numbers and asks for the STL
- *    when it does not. It dies with the session, exactly as a record does.
+ *    when it does not.
  *
  * The LAYOUT is the Compare tab's argument: the stage owns the width, the
  * panel owns the numbers. The panel leads with the six metrics that decide a
@@ -48,43 +44,24 @@ import { SLOT_COLORS } from './Viewer3D'
 
 /**
  * Pinned here for Task 7's wire-in (the plan's Step 1 asks for the final
- * shape). App owns the roster, the storage writers and ONE session-wide
- * geometry cache; this component owns the slots and nothing above them.
+ * shape). App owns the mesh and the conditions; this component owns the slots
+ * and nothing above them.
  */
 interface CompareViewProps {
-  roster: RunRecord[]
-  /**
-   * Add a record to the roster and answer with the entry the roster KEEPS.
-   *
-   * The answer is the STORED entry when the run is already there (it keeps
-   * its id), so the slot this fills always points at a record the roster
-   * holds - never at the newcomer's id, which the roster may drop.
-   */
-  onAddRecord: (record: RunRecord) => RunRecord
-  onDeleteRecord: (id: string) => void
-  /**
-   * The session's `modelHash -> mesh` cache, SHARED with the home tab.
-   *
-   * The Map object itself is stable for App's lifetime (it is never replaced),
-   * so it is safe to name in a dependency list. A record's mesh is here when
-   * its hull was solved at home this session; a re-pick adds to it through
-   * `rememberMesh`, which also bounds its size.
-   */
-  meshCache: Map<string, LoadedMesh>
   /**
    * The global water setting, for slots that are EMPTY: one following the
    * setting means a change made while a slot is waiting for its STL is the
-   * water that slot eventually solves at. A slot SHOWING a record keeps the
-   * water its answer came from instead — the record's inputs are a frozen
-   * snapshot, and re-watering them would put a different answer's pose over
-   * them. One rule for both, stated here rather than at each call site.
+   * water that slot eventually solves at. A slot that HAS a water keeps it:
+   * its answer came from that water, and re-watering it would solve a
+   * different run than the one on screen. One rule for both, stated here
+   * rather than at each call site.
    */
   water: WaterKind
   /**
    * The Settings page's default conditions, for slots that are EMPTY: an empty
    * slot is seeded from the same bag the home form is, so a change made in
    * Settings applies to the next slot created rather than to a fresh page's
-   * first boot. A slot SHOWING a record keeps that record's own numbers.
+   * first boot. A slot the user has typed into keeps its own numbers.
    */
   defaults: DefaultConditions
   /**
@@ -94,18 +71,11 @@ interface CompareViewProps {
   modelsPath?: string
 }
 
-/** What one slot holds: which record it shows, its mesh, and its own solve. */
+/** What one slot holds: its mesh, its conditions, and its own live solve. */
 export interface SlotState {
-  recordId: string | null
-  /**
-   * Present only when the mesh cache carries this record's modelHash.
-   *
-   * It may be a DIFFERENT file from the record's: the re-pick path's explicit
-   * "Use anyway" choice, which is why every displayed pair records the
-   * conditions it was actually solved at (`liveInputs`).
-   */
+  /** The slot's own STL; null while the dropzone is showing. */
   mesh: LoadedMesh | null
-  /** Adopted (a copy) from the record on pick; editable afterwards. */
+  /** The slot's conditions, editable; never frozen, because they are its own. */
   inputs: SlotInputs
   /** The live solve result; null until a solve has answered this session. */
   live: TrimSolveResult | null
@@ -122,18 +92,15 @@ export interface SlotState {
   progress: { done: number; total: number } | null
   error: string | null
   /**
-   * Bumped on every pick so the panel remounts: re-picking the record a slot
-   * already shows must reset its field strings to that record's own values,
-   * and a key on the record id alone does not change on a re-pick.
+   * Bumped whenever the slot's fields must fall back to its conditions, so
+   * the panel remounts: a key on the inputs alone would let a re-seeded slot
+   * keep whatever was typed into the strings while it showed the old ones.
    */
   pickSeq: number
 }
 
 /** ~300 ms of quiet between an edit and the re-solve it triggers. */
 const SOLVE_DEBOUNCE_MS = 300
-
-/** How long a deleted run can be taken back. */
-const UNDO_WINDOW_MS = 8000
 
 /**
  * A slot with nothing in it, seeded from ONE constructor so a settings
@@ -146,10 +113,9 @@ const UNDO_WINDOW_MS = 8000
  */
 function emptySlot(water: WaterKind, defaults: DefaultConditions): SlotState {
   return {
-    recordId: null,
     mesh: null,
-    // The documented defaults: they only ever surface through a slot that has
-    // no record, and no such slot has numbers to solve.
+    // The documented defaults: they only ever surface through an empty slot,
+    // and no such slot has numbers to solve.
     inputs: {
       weightKg: defaults.weightKg,
       lcgPctLwl: defaults.lcgPctLwl,
@@ -168,11 +134,6 @@ function emptySlot(water: WaterKind, defaults: DefaultConditions): SlotState {
 
 function positionsOf(mesh: LoadedMesh): Float32Array {
   return mesh.geometry.getAttribute('position').array as Float32Array
-}
-
-/** A slot badge's fill as a CSS colour, shared by the panels and the roster list. */
-function slotColorHex(index: 0 | 1): string {
-  return `#${SLOT_COLORS[index].toString(16).padStart(6, '0')}`
 }
 
 /**
@@ -200,29 +161,14 @@ function slotBand(slot: SlotState, units: UnitSystem): string | null {
  * What one slot contributes to the stage, from the two facts the picture is
  * built from: an STL in memory and a result to pose it with.
  *
- * The stage draws a hull only with BOTH, so a slot holding a record but no
- * STL in memory shows its numbers in the panel and nothing at all here.
- *
- * And a drawn hull is not automatically a solved one: with a foreign STL in
- * memory the slot still DISPLAYS the record's snapshot over it until the new
- * hull's own solve lands, so that pair is `foreign-pose` — drawn, but posed
- * with numbers solved on a hull the file is not known to be.
+ * The stage draws a hull only with BOTH, and with the roster gone a result in
+ * a slot is always that slot's OWN live solve — so a drawn hull is always the
+ * solved hull, and there is no third state between them.
  */
-function overlaySlot(hasMesh: boolean, hasResult: boolean, foreign: boolean): CompareOverlaySlot {
-  if (hasMesh && hasResult) return foreign ? 'foreign-pose' : 'shown'
+function overlaySlot(hasMesh: boolean, hasResult: boolean): CompareOverlaySlot {
+  if (hasMesh && hasResult) return 'shown'
   if (hasMesh) return 'loaded'
-  if (hasResult) return 'record-only'
   return 'empty'
-}
-
-/**
- * Is this slot's drawn geometry posed with a result solved from a DIFFERENT
- * hull? The same predicate the panel's own `foreignGeometry` note uses, from
- * `compare.ts` so the two cannot drift apart — including the empty-hash rule,
- * which the caption's "both hulls on one waterline" line depends on.
- */
-function foreignPose(slot: SlotState, record: RunRecord | null): boolean {
-  return poseIsForeign(slot.mesh?.sha256Hex ?? null, record?.modelHash ?? null, slot.live !== null)
 }
 
 /**
@@ -252,10 +198,10 @@ export function columnStale(slot: SlotState): boolean {
  * supercession, and its replacement run already owns the status line.
  *
  * When the slot's inputs fall outside the form's gate the slot stops solving
- * and DROPS its live result, so what stays on screen is the record's own
- * labelled snapshot rather than a number that no longer answers to the
- * conditions being edited. An open (non-watertight) hull is the same kind of
- * stop, checked first: it names the open-edge count instead of an input.
+ * and DROPS its live result, so what stays on screen is nothing rather than
+ * a number that no longer answers to the conditions being edited. An open
+ * (non-watertight) hull is the same kind of stop, checked first: it names
+ * the open-edge count instead of an input.
  */
 function useSlotSolve(
   slot: SlotState,
@@ -273,9 +219,8 @@ function useSlotSolve(
     const conditions = { weightKg, lcgPctLwl, kgMm, heelDeg, water }
     // The hull's own gate comes first, exactly as the home flow's does (App
     // checks the open edges before it checks the inputs): an open hull must
-    // not reach solveTrim on this path either. The slot stops, keeping the
-    // record's snapshot on screen rather than a clipped hull the solver could
-    // not close.
+    // not reach solveTrim on this path either. The slot stops rather than
+    // reporting a clipped hull the solver could not close.
     //
     // Neither gate WRITES a message here. The panel's band is derived per
     // render from the conditions now on screen (`inputsProblem`, plus the open
@@ -349,15 +294,7 @@ function useSlotSolve(
   }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
-export default function CompareView({
-  roster,
-  onAddRecord,
-  onDeleteRecord,
-  meshCache,
-  water,
-  defaults,
-  modelsPath = '',
-}: CompareViewProps) {
+export default function CompareView({ water, defaults, modelsPath = '' }: CompareViewProps) {
   /**
    * BOTH slots in ONE piece of state, so the stage's "Swap A / B" is a swap
    * and not a copy: two separate states would need their contents exchanged
@@ -384,19 +321,15 @@ export default function CompareView({
   }, [])
   const setSlotA = useCallback((update: SetStateAction<SlotState>) => setSlot(0, update), [setSlot])
   const setSlotB = useCallback((update: SetStateAction<SlotState>) => setSlot(1, update), [setSlot])
-  // The roster is a disclosure: the comparison is the page's job, and a list of
-  // saved runs must not push the difference below the fold.
-  const [rosterOpen, setRosterOpen] = useState(false)
   // The full table is behind one button, exactly as "All values" is on the
   // Analyze tab.
   const [tableOpen, setTableOpen] = useState(false)
 
-  // The session's unit, for the three strings that spell a quantity out: a
-  // slot's field labels, the roster's condition labels, and the band a slot's
-  // panel shows when its conditions fall outside the form's gate. It is a
-  // re-spelling throughout - the slot inputs it labels are unit-free (kg / mm /
-  // %), so switching units renames what is on screen and changes nothing it
-  // answers to.
+  // The session's unit, for the two strings that spell a quantity out: a
+  // slot's field labels and the band a slot's panel shows when its conditions
+  // fall outside the form's gate. It is a re-spelling throughout - the slot
+  // inputs it labels are unit-free (kg / mm / %), so switching units renames
+  // what is on screen and changes nothing it answers to.
   const { units } = useUnits()
 
   useSlotSolve(slotA, setSlotA, solvers[0])
@@ -411,17 +344,17 @@ export default function CompareView({
    * its own dependency list, the existing debounce-and-re-solve does the
    * rest, with no new mechanism.
    *
-   * `recordId === null` is the whole of the rule: a slot SHOWING a record
-   * holds that record's own water (its `pickRecord` copy), and dragging it
-   * onto the new setting would pose a different answer's numbers on a hull
-   * solved elsewhere. An empty slot holds no answer, so there is no stale
-   * flag to raise here — there is nothing on screen to be stale against.
+   * "No answer yet" is the whole of the rule: a slot with a live solve holds
+   * the water its answer came from, and dragging it onto the new setting
+   * would leave a fresh-water answer on screen labelled salt. An empty slot
+   * holds no answer, so there is no stale flag to raise here — there is
+   * nothing on screen to be stale against.
    */
   useEffect(() => {
     setSlots(
       (prev) =>
         prev.map((slot) =>
-          slot.recordId === null && slot.inputs.water !== water
+          slot.liveInputs === null && slot.inputs.water !== water
             ? { ...slot, inputs: { ...slot.inputs, water } }
             : slot,
         ) as [SlotState, SlotState],
@@ -439,41 +372,16 @@ export default function CompareView({
   }, [solvers])
 
   /**
-   * Pick a record into a slot: its inputs (a copy) and its mesh if cached.
-   *
-   * `pickSeq` advances on EVERY pick, including a re-pick of the record the
-   * slot already shows: the panel is keyed on it, so its field strings fall
-   * back to this record's own values instead of keeping whatever was typed
-   * into them while the slot showed the previous pick.
+   * Pick an STL for a slot: it becomes this slot's mesh, and `pickSeq`
+   * advances so the panel remounts and its field strings fall back to the
+   * slot's own conditions instead of whatever was typed in while the previous
+   * hull was showing.
    */
-  const pickRecord = useCallback(
-    (index: 0 | 1, record: RunRecord) => {
-      const cached = meshCache.get(record.modelHash) ?? null
-      setSlot(index, (prev) => ({
-        recordId: record.id,
-        mesh: cached,
-        // A record's inputs are frozen; the slot adopts a copy it may edit.
-        inputs: { ...record.inputs },
-        live: null,
-        liveInputs: null,
-        solving: false,
-        progress: null,
-        error: null,
-        pickSeq: prev.pickSeq + 1,
-      }))
-    },
-    [meshCache, setSlot],
-  )
-
-  /** A re-picked (or rescaled) STL becomes this slot's mesh, cached by hash. */
   const attachMesh = useCallback(
     (index: 0 | 1, mesh: LoadedMesh) => {
-      // Same cache the home tab fills: `rememberMesh` refuses the empty hash
-      // (it identifies nothing) and bounds the session's growth.
-      rememberMesh(meshCache, mesh)
       // The new geometry invalidates the live answer: until its own solve
-      // lands, the slot displays the record's snapshot - which is fine,
-      // because every consumer reads the conditions that pair belongs to.
+      // lands there is nothing to pose it with, and nothing on screen may
+      // keep reading the previous hull's numbers off it.
       setSlot(index, (prev) => ({
         ...prev,
         mesh,
@@ -484,14 +392,14 @@ export default function CompareView({
         error: null,
       }))
     },
-    [meshCache, setSlot],
+    [setSlot],
   )
 
   /**
    * Forget a slot's STL, on the panel's explicit "Clear model": the dropzone
-   * comes back and the live answer goes, while the record and the typed
-   * conditions stay. A hull is CHANGED through the re-pick path - the picker
-   * "Replace STL" opens - so this is the unload, not the swap.
+   * comes back and the live answer goes, while the typed conditions stay. A
+   * hull is CHANGED through "Replace STL" - the picker opens - so this is the
+   * unload, not the swap.
    */
   const clearMesh = useCallback(
     (index: 0 | 1) => {
@@ -508,7 +416,7 @@ export default function CompareView({
     [setSlot],
   )
 
-  /** Empty a slot completely: its record, its hull and its numbers all go. */
+  /** Empty a slot completely: its hull, its numbers and its answer all go. */
   const clearSlot = useCallback(
     (index: 0 | 1) => {
       // Re-seeded through the same constructor, at the current global water:
@@ -527,70 +435,27 @@ export default function CompareView({
     setSlot(index, (prev) => ({ ...prev, inputs }))
   }
 
-  /**
-   * The run that was just deleted, kept so the delete can be taken back.
-   *
-   * A destructive action that cannot be undone is the one thing the product
-   * research says to avoid: delete AND offer an undo, or move the entry to a
-   * "Recently Deleted" list. The roster's delete is this tab's only
-   * destructive action, so it gets the undo - the record comes back with the
-   * id it had, because the roster keeps the entry it is handed.
-   */
-  const [deleted, setDeleted] = useState<RunRecord | null>(null)
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      if (undoTimer.current) clearTimeout(undoTimer.current)
-    },
-    [],
-  )
-
-  /** Delete a record, and clear any slot showing it: an orphaned pick is a lie. */
-  const handleDeleteRecord = (id: string) => {
-    const record = roster.find((entry) => entry.id === id) ?? null
-    onDeleteRecord(id)
-    if (slotA.recordId === id) setSlotA(emptySlot(water, defaults))
-    if (slotB.recordId === id) setSlotB(emptySlot(water, defaults))
-    if (!record) return
-    setDeleted(record)
-    if (undoTimer.current) clearTimeout(undoTimer.current)
-    // The offer expires: an undo that stays on screen forever is a second
-    // thing to read, and a delete the user meant is a delete.
-    undoTimer.current = setTimeout(() => setDeleted(null), UNDO_WINDOW_MS)
-  }
-
-  const undoDelete = () => {
-    if (!deleted) return
-    onAddRecord(deleted)
-    setDeleted(null)
-    if (undoTimer.current) clearTimeout(undoTimer.current)
-  }
-
-  const recordA = roster.find((entry) => entry.id === slotA.recordId) ?? null
-  const recordB = roster.find((entry) => entry.id === slotB.recordId) ?? null
-  // What each column DISPLAYS: the live solve when one has answered, else the
-  // record's own snapshot. The stage reads the same pair.
-  const resultA = slotA.live ?? recordA?.result ?? null
-  const resultB = slotB.live ?? recordB?.result ?? null
-  // The conditions that pair ANSWERS to - the live solve's own while it is
-  // live (an edit moves `inputs` without invalidating the answer on screen),
-  // and the record's own when its snapshot is what is being shown. Never the
-  // edited fields: the note compares what is displayed, and pairing displayed
-  // results with edited targets would assert a solve at conditions that never
-  // ran.
-  const shownInputs = (slot: SlotState, record: RunRecord | null): SlotInputs =>
-    slot.live !== null ? (slot.liveInputs ?? slot.inputs) : (record?.inputs ?? slot.inputs)
+  // What each column DISPLAYS: the slot's own live solve, or nothing. The
+  // stage reads the same pair.
+  const resultA = slotA.live
+  const resultB = slotB.live
+  // The conditions that pair ANSWERS to: the live solve's own while it is
+  // live (an edit moves `inputs` without invalidating the answer on screen).
+  // Never the edited fields: the note compares what is displayed, and pairing
+  // displayed results with edited targets would assert a solve at conditions
+  // that never ran.
+  const shownInputs = (slot: SlotState): SlotInputs => slot.liveInputs ?? slot.inputs
   const columnA: CompareColumn = {
-    // The live answer's own mesh names the column: after a "Use anyway"
-    // re-pick the record is still picked but the numbers are a different
-    // hull's, and the record's name over them would be a mislabel.
-    name: displayedName(slotA, recordA),
+    // The live answer's own mesh names the column: after a "Replace STL"
+    // re-pick the old answer is gone, so a name over the numbers is always
+    // the file those numbers were solved on.
+    name: slotA.mesh?.fileName ?? null,
     result: resultA,
     // Conditions only when the column has numbers to pair them with: a mesh
     // whose solve has not landed (or failed) has no result, and a "different
     // conditions" note about a column without numbers asserts a comparison
     // that does not exist.
-    inputs: resultA !== null ? shownInputs(slotA, recordA) : null,
+    inputs: resultA !== null ? shownInputs(slotA) : null,
     // A re-solve is in flight, or the conditions have moved on and the new
     // solve has not answered yet: the numbers on screen still answer to the
     // previous conditions, and the table says so instead of letting the delta
@@ -598,9 +463,9 @@ export default function CompareView({
     stale: columnStale(slotA),
   }
   const columnB: CompareColumn = {
-    name: displayedName(slotB, recordB),
+    name: slotB.mesh?.fileName ?? null,
     result: resultB,
-    inputs: resultB !== null ? shownInputs(slotB, recordB) : null,
+    inputs: resultB !== null ? shownInputs(slotB) : null,
     stale: columnStale(slotB),
   }
 
@@ -609,11 +474,11 @@ export default function CompareView({
   const conditions =
     columnA.inputs && columnB.inputs ? conditionsDiffer(columnA.inputs, columnB.inputs) : []
   const caption = compareOverlayCaption({
-    a: overlaySlot(slotA.mesh !== null, resultA !== null, foreignPose(slotA, recordA)),
-    b: overlaySlot(slotB.mesh !== null, resultB !== null, foreignPose(slotB, recordB)),
+    a: overlaySlot(slotA.mesh !== null, resultA !== null),
+    b: overlaySlot(slotB.mesh !== null, resultB !== null),
   })
-  const nameA = displayedName(slotA, recordA)
-  const nameB = displayedName(slotB, recordB)
+  const nameA = slotA.mesh?.fileName ?? null
+  const nameB = slotB.mesh?.fileName ?? null
   const anyResult = resultA !== null || resultB !== null
 
   return (
@@ -629,38 +494,16 @@ export default function CompareView({
         onSwap={swapSlots}
       />
 
-      {/*
-        The undo of a delete, over the stage: the offer appears where the eye
-        already is, and it carries the one thing a delete needs - a way back.
-      */}
-      {deleted && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="absolute bottom-24 left-4 z-30 flex items-center gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-[12px] text-ink-2"
-        >
-          <span className="max-w-[220px] truncate">Deleted {deleted.name}.</span>
-          <button
-            type="button"
-            onClick={undoDelete}
-            className="rounded-md border border-line-2 px-2 py-1 text-[11px] text-ink transition-colors hover:bg-panel-2 active:scale-[0.98]"
-          >
-            Undo
-          </button>
-        </div>
-      )}
-
       <aside className="flex w-full shrink-0 flex-col border-t border-line bg-page lg:w-[420px] lg:border-t-0 lg:border-l">
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {/* Conditions: the two slots, side by side. */}
           <p className="mb-2 text-[11px] font-medium text-ink-3">Conditions</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SlotPanel
-              key={`A#${slotA.recordId ?? 'empty'}#${slotA.pickSeq}#${units}`}
+              key={`A#${slotA.pickSeq}#${units}`}
               label="A"
               slot={slotA}
               band={slotBand(slotA, units)}
-              record={recordA}
               onInputs={(inputs) => editInputs(0, inputs)}
               onMesh={(mesh) => attachMesh(0, mesh)}
               onClearMesh={() => clearMesh(0)}
@@ -668,96 +511,16 @@ export default function CompareView({
               modelsPath={modelsPath}
             />
             <SlotPanel
-              key={`B#${slotB.recordId ?? 'empty'}#${slotB.pickSeq}#${units}`}
+              key={`B#${slotB.pickSeq}#${units}`}
               label="B"
               slot={slotB}
               band={slotBand(slotB, units)}
-              record={recordB}
               onInputs={(inputs) => editInputs(1, inputs)}
               onMesh={(mesh) => attachMesh(1, mesh)}
               onClearMesh={() => clearMesh(1)}
               onClearSlot={() => clearSlot(1)}
               modelsPath={modelsPath}
             />
-          </div>
-
-          {/*
-            ONE roster list for BOTH slots, not one inside each panel. Two copies
-            made "click the file" ambiguous - the same button looked like the same
-            control while it filled a different slot - and when the same record
-            landed in both slots the two panels' React keys collided. Each entry
-            now says exactly which slot it loads, so the same run can still go
-            into A and B deliberately (same hull, two conditions) without either
-            panel ever impersonating the other.
-          */}
-          <div className="mt-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRosterOpen((open) => !open)}
-                aria-expanded={rosterOpen}
-                className="flex items-center gap-2 text-[11px] text-ink-2 transition-colors hover:text-ink active:scale-[0.98]"
-              >
-                <span className="text-[11px]">{rosterOpen ? '▾' : '▸'}</span>
-                Saved runs
-              </button>
-            </div>
-
-            {rosterOpen && (
-              <div className="mt-2">
-                {roster.length === 0 ? (
-                  <p className="text-[11px] leading-snug text-ink-3">
-                    Nothing saved yet. Every Analyze solve is saved as a run.
-                  </p>
-                ) : (
-                  <ul className="space-y-1" aria-label="Saved runs">
-                    {roster.map((entry) => (
-                      <li
-                        key={entry.id}
-                        className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] ${
-                          entry.id === slotA.recordId || entry.id === slotB.recordId
-                            ? 'border-accent-700 bg-accent-500/10'
-                            : 'border-line bg-panel-2/40'
-                        }`}
-                      >
-                        <span
-                          className="min-w-0 flex-1"
-                          title={`${entry.name} - ${entry.modelHash}`}
-                        >
-                          <span className="block truncate text-ink-2">{entry.name}</span>
-                          <span className="block truncate font-mono text-[11px] text-ink-3">
-                            {recordConditionLabel(entry.inputs, units)} ·{' '}
-                            {entry.modelHash.slice(0, 6)}
-                          </span>
-                        </span>
-                        {([0, 1] as const).map((index) => (
-                          <button
-                            key={index}
-                            type="button"
-                            onClick={() => pickRecord(index, entry)}
-                            aria-label={`Load ${entry.name} (${recordConditionLabel(entry.inputs, units)}) into slot ${index === 0 ? 'A' : 'B'}`}
-                            title={`Load ${entry.name} - ${recordConditionLabel(entry.inputs, units)} - into slot ${index === 0 ? 'A' : 'B'}`}
-                            className="rounded px-2 py-1 text-[11px] font-bold text-accent-ink"
-                            style={{ backgroundColor: slotColorHex(index) }}
-                          >
-                            {index === 0 ? 'A' : 'B'}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRecord(entry.id)}
-                          aria-label={`Delete ${entry.name} (${recordConditionLabel(entry.inputs, units)})`}
-                          title={`Delete ${entry.name} - ${recordConditionLabel(entry.inputs, units)}`}
-                          className="rounded px-1 text-ink-3 transition-colors hover:text-bad active:scale-[0.98]"
-                        >
-                          ✕
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
           </div>
 
           {anyResult ? (
@@ -794,7 +557,7 @@ export default function CompareView({
             </CompareDifference>
           ) : (
             <p className="mt-4 text-[11px] leading-snug text-ink-3">
-              Nothing to compare yet. Every Analyze solve is saved as a run.
+              Nothing to compare yet. Drop a hull into either slot to start.
             </p>
           )}
 
