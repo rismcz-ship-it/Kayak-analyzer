@@ -1,8 +1,8 @@
 // Task 1 gate — SHA-256 over the raw STL bytes, and its survival of rescaling.
 //
 // Why this suite exists: the mesh's SHA-256 is its only identity across a
-// reload — it is what the re-pick confirmation compares. It is computed once,
-// at upload, from the file's raw bytes
+// reload - it is what a run export records as `model_hash` and what the re-pick
+// check compares. It is computed once, at upload, from the file's raw bytes
 // — NOT from the parsed geometry — because the ×1000 "Apply" path rewrites
 // every vertex and must not produce a new identity for the same file
 // (Review Focus 4 in the plan). So this suite pins three things:

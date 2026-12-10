@@ -50,6 +50,11 @@ stable. Everything runs on your own computer — no account, no upload.
 - **Units**: in the same Settings window you can switch the whole app to pounds and inches.
 - **Compare** tab (left rail): load a second hull in the other slot and the two results — draft,
   GM, GZ — sit side by side with the differences spelled out.
+- **Save the answer**: under the results panel, **Save JSON** or **Save CSV** writes the numbers on
+  screen to a file in the `Kayak Analyzer runs` folder inside your Models folder (Settings). The
+  JSON is the complete record — conditions, coefficients, the whole GZ curve — the CSV is the same
+  numbers as one flat table. Save before you change anything: it always writes the conditions the
+  answer on screen was solved at.
 
 ## What to report back
 

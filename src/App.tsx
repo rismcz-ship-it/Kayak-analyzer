@@ -541,6 +541,8 @@ export function AppShell({ store, settingsError }: AppShellProps) {
                 solvedWater={solvedInputs?.water ?? null}
                 mesh={mesh}
                 solving={isCalculating}
+                solvedInputs={solvedInputs}
+                modelsPath={settings.modelsPath}
               />
             </ConditionsPanel>
           </div>

@@ -17,8 +17,11 @@
  * 2. **Settings storage.** On the desktop that is one JSON blob in
  *    `%APPDATA%\com.kayak.analyzer\settings.json`, written through the shell's
  *    `write_settings`; in a browser tab it is `localStorage` exactly as before.
+ * 3. **Saving a run export.** On the desktop the shell writes the file into the
+ *    models folder's runs sub-folder (`save_run_export`); in a browser tab the
+ *    same body is a download.
  *
- * The seam is deliberately NOT an abstraction over "files": it exposes the two
+ * The seam is deliberately NOT an abstraction over "files": it exposes the
  * operations the app actually performs, so there is no capability to keep in
  * sync and nothing here needs a mock to be understood. `verify-host.ts` drives
  * the settings store against an injected transport, which is all of its logic
@@ -104,6 +107,68 @@ export async function pickModelsFolder(): Promise<string | null> {
 export async function readStlBytes(path: string): Promise<ArrayBuffer> {
   const bytes = await invoke<ArrayBuffer>('read_stl_bytes', { path })
   return bytes
+}
+
+/** The sub-folder inside the models folder that saved runs live in. */
+export const RUNS_FOLDER_NAME = 'Kayak Analyzer runs'
+
+/** One run export, spelled for the shell's `save_run_export` command. */
+export interface RunExportFile {
+  /** The Settings page's models folder — the runs folder is created inside it. */
+  modelsFolder: string
+  /** The leaf name only, never a path: the shell refuses one. */
+  fileName: string
+  /** The whole file body, exactly as `runExportJson`/`runExportCsv` wrote it. */
+  contents: string
+}
+
+/**
+ * Write one run export, answering the full path the shell wrote.
+ *
+ * On the desktop the file lands in
+ * `<modelsFolder>/Kayak Analyzer runs/<fileName>` — inside the folder the user
+ * already chose for the app's models, because that is the one folder they have
+ * told the app they own, and a "Save" dialog would be a third place to keep
+ * hulls and runs apart. The shell creates the runs folder and writes
+ * atomically.
+ *
+ * In a browser tab there is no shell and no folder, so the file is downloaded
+ * exactly as the app has always saved anything: an object URL on a synthetic
+ * anchor. The answer there is `null` — a download has no path to report — and
+ * the caller says "Downloaded <name>" rather than inventing a location.
+ */
+export async function saveRunExport(file: RunExportFile): Promise<string | null> {
+  if (!isDesktop()) {
+    downloadInTab(file.fileName, file.contents)
+    return null
+  }
+  return invoke<string>('save_run_export', {
+    modelsFolder: file.modelsFolder,
+    folderName: RUNS_FOLDER_NAME,
+    fileName: file.fileName,
+    contents: file.contents,
+  })
+}
+
+/** The browser tab's save: one click on a synthetic, never-mounted anchor. */
+function downloadInTab(fileName: string, contents: string): void {
+  const blob = new Blob([contents], {
+    type: fileName.endsWith('.json') ? 'application/json' : 'text/csv',
+  })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  // Revoking after a delay, not on the next line: the download has only been
+  // REQUESTED when `click()` returns, and a tab that reads the blob later
+  // (Firefox, Safari) would find it already gone and save nothing - while the
+  // status line still reports "Downloaded". One minute is longer than any
+  // browser takes to start the write, and the URL dies with the document.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 // ---------------------------------------------------------------------------

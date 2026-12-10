@@ -1,7 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { waterStampLine } from '../lib/analysis-currency'
+import type { SlotInputs } from '../lib/compare'
+import {
+  exportBlockedReason,
+  exportFileName,
+  type RunExportKind,
+  runExportCsv,
+  runExportJson,
+} from '../lib/export-run'
 import { fmt, signed } from '../lib/format'
 import { endTipWetsBeforeVanishing, gzMarks } from '../lib/gz-marks'
+import { saveRunExport } from '../lib/host'
 import type { TrimSolveResult, WaterKind } from '../lib/hydrostatics'
 import { lengthMmTo } from '../lib/units'
 import GzChart from './GzChart'
@@ -19,6 +28,18 @@ interface ResultsPanelProps {
   mesh: LoadedMesh | null
   /** A solve is in flight: the numbers on screen would be stale, so show dashes. */
   solving: boolean
+  /**
+   * The conditions the result on screen was solved at — a run export's
+   * `targets` block. Null until a solve has finished, so nothing is offered
+   * while the panel is empty or holding dashes.
+   */
+  solvedInputs: SlotInputs | null
+  /**
+   * The Settings page's models folder, where the desktop shell writes saved
+   * runs. A browser tab ignores it and downloads the file instead, so an empty
+   * string is not an error there.
+   */
+  modelsPath?: string
 }
 
 /**
@@ -139,9 +160,18 @@ function EmptyChart() {
  * flight the previous numbers are withheld rather than shown as if they
  * answered the conditions now on screen.
  */
-export default function ResultsPanel({ result, solvedWater, mesh, solving }: ResultsPanelProps) {
+export default function ResultsPanel({
+  result,
+  solvedWater,
+  mesh,
+  solving,
+  solvedInputs,
+  modelsPath = '',
+}: ResultsPanelProps) {
   const shown = solving ? null : result
   const [showAll, setShowAll] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [exportNote, setExportNote] = useState<string | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const receiptRef = useRef<HTMLDivElement | null>(null)
 
@@ -149,6 +179,10 @@ export default function ResultsPanel({ result, solvedWater, mesh, solving }: Res
   // would be an empty state pretending to be a panel.
   useEffect(() => {
     if (!result) setShowAll(false)
+    // And a note about a save belongs to the run it was written from: leaving
+    // "Saved …" under the NEXT run's numbers would claim a file that holds the
+    // previous answer.
+    setExportNote(null)
   }, [result])
 
   // Opening the receipt reveals it BELOW the fold — the panel body scrolls and
@@ -198,6 +232,54 @@ export default function ResultsPanel({ result, solvedWater, mesh, solving }: Res
         : 'negative'
     : undefined
   const gmTone = shown ? (shown.GM >= 100 ? 'good' : shown.GM >= 0 ? 'warn' : 'bad') : 'good'
+
+  // Everything a run export needs, narrowed into one value so the row below
+  // and its handler cannot disagree about whether there is a run to save: a
+  // mesh, the answer on screen (NOT the previous one while a solve is in
+  // flight - those dashes are the whole point of withholding it), and the
+  // conditions that answer was solved at.
+  const exportRun =
+    mesh !== null && shown !== null && solvedInputs !== null
+      ? { mesh, result: shown, targets: solvedInputs }
+      : null
+  const exportBlocked = exportRun
+    ? exportBlockedReason(exportRun.mesh, exportRun.result, exportRun.targets)
+    : null
+
+  /**
+   * One save. The whole body is inside the try, including the record's
+   * construction: a refusal there (a page that could not hash the model) is a
+   * message on a status line, not an uncaught throw out of a click handler.
+   */
+  const saveExport = async (kind: RunExportKind): Promise<void> => {
+    if (!exportRun || exportBlocked !== null) return
+    setSaving(true)
+    setExportNote(null)
+    try {
+      const fileName = exportFileName(kind, exportRun.mesh.sha256Hex)
+      const contents =
+        kind === 'json'
+          ? runExportJson(
+              exportRun.targets,
+              exportRun.result,
+              exportRun.mesh.sha256Hex,
+              exportRun.mesh.fileName,
+            )
+          : runExportCsv(
+              exportRun.targets,
+              exportRun.result,
+              exportRun.mesh.sha256Hex,
+              exportRun.mesh.fileName,
+            )
+      const written = await saveRunExport({ modelsFolder: modelsPath, fileName, contents })
+      setExportNote(written === null ? `Downloaded ${fileName}` : `Saved ${written}`)
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error)
+      setExportNote(`Could not save the run: ${cause}`)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -413,6 +495,47 @@ export default function ResultsPanel({ result, solvedWater, mesh, solving }: Res
               X values are from the mesh centre; the LCB−LCG offset is the trim solve's residual, in
               the posed frame.
             </p>
+          </div>
+        )}
+
+        {/*
+          Saving a run. It is NOT part of the receipt and not part of the
+          footer: the receipt is the numbers themselves, the footer is one
+          toggle, and this is the one thing here that leaves the app. It sits
+          at the end of the body so the footer button keeps the panel's bottom
+          edge.
+
+          The buttons are disabled with a stated reason rather than hidden when
+          the record cannot be written: a plain-HTTP page produces a mesh with
+          no hash, and a user who cannot save must be told why instead of
+          finding no button where they expected one.
+        */}
+        {exportRun && (
+          <div className="mt-4 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void saveExport('json')}
+                disabled={saving || exportBlocked !== null}
+                className="rounded-md border border-line-2 px-2.5 py-1 text-[12px] text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Save JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveExport('csv')}
+                disabled={saving || exportBlocked !== null}
+                className="rounded-md border border-line-2 px-2.5 py-1 text-[12px] text-ink-2 transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Save CSV
+              </button>
+            </div>
+            {exportBlocked !== null && (
+              <p className="mt-2 text-[11px] leading-snug text-warn">{exportBlocked}</p>
+            )}
+            {exportNote !== null && (
+              <p className="mt-2 break-all text-[11px] leading-snug text-ink-3">{exportNote}</p>
+            )}
           </div>
         )}
       </div>

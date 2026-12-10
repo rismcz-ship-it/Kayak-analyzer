@@ -8,7 +8,7 @@
 //! drift from that spec, so there is no solver logic here and there never
 //! should be.
 //!
-//! The four commands, all reached through `src/lib/host.ts`:
+//! The five commands, all reached through `src/lib/host.ts`:
 //!
 //! | command | why it exists |
 //! | --- | --- |
@@ -16,6 +16,7 @@
 //! | `read_stl_bytes` | the file's raw bytes, handed back as an `ArrayBuffer` |
 //! | `read_settings` | the settings JSON blob, or `null` on a first run |
 //! | `write_settings` | the settings JSON blob |
+//! | `save_run_export` | one run export written into the models folder's runs sub-folder |
 //!
 //! The native file dialog is opened from the FRONTEND with
 //! `@tauri-apps/plugin-dialog` (`open`), so this file holds no dialog-API guess:
@@ -27,6 +28,7 @@
 // build keeps its console on purpose — that is where `tauri dev` prints errors.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -162,6 +164,78 @@ fn write_settings(app: AppHandle, json: String) -> Result<(), String> {
   })
 }
 
+/**
+ * One run export, written ATOMICALLY the way `write_settings` writes: a sibling
+ * `.tmp` first, then a rename over the target.
+ *
+ * The two names are checked BEFORE anything touches the filesystem, because the
+ * frontend owns the destination: it hands over a folder the user chose in
+ * Settings and a leaf name it built itself, and a name that is not a single
+ * component - a separator, `..`, a drive prefix - would write somewhere the
+ * user never picked. A rejected name therefore
+ * refuses the whole save rather than being sanitised into a different one -
+ * a silent rewrite would put the file where the frontend did not say it went.
+ *
+ * `contents` is the body `src/lib/export-run.ts` produced, and it is OPAQUE here
+ * exactly as the settings blob is: the record's schema is the frontend's, so a
+ * field added to a saved run needs no change in this file.
+ */
+#[tauri::command]
+fn save_run_export(
+  models_folder: String,
+  folder_name: String,
+  file_name: String,
+  contents: String,
+) -> Result<String, String> {
+  let models_folder = models_folder.trim();
+  if models_folder.is_empty() {
+    return Err("No models folder is set — choose one in Settings first".to_string());
+  }
+  let folder_name = run_folder_leaf(&folder_name, "folder name")?;
+  let file_name = run_folder_leaf(&file_name, "file name")?;
+
+  let dir = Path::new(models_folder).join(&folder_name);
+  fs::create_dir_all(&dir).map_err(|err| format!("Could not create {}: {err}", describe(&dir)))?;
+  let path = dir.join(&file_name);
+
+  let mut tmp = path.clone().into_os_string();
+  tmp.push(".tmp");
+  let tmp = PathBuf::from(tmp);
+  fs::write(&tmp, &contents).map_err(|err| format!("Could not write {}: {err}", describe(&tmp)))?;
+  fs::rename(&tmp, &path).map_err(|err| {
+    // Same as the settings write: a failed rename leaves the old file intact and
+    // a stray .tmp behind, and the .tmp is removed so the next attempt does not
+    // trip over it.
+    let _ = fs::remove_file(&tmp);
+    format!("Could not write {}: {err}", describe(&path))
+  })?;
+
+  Ok(path.to_string_lossy().to_string())
+}
+
+/// A leaf name the app may write into: one component, never a path.
+fn run_folder_leaf(name: &str, label: &str) -> Result<String, String> {
+  let trimmed = name.trim();
+  if trimmed.is_empty() {
+    return Err(format!("The {label} must not be empty"));
+  }
+  let path = Path::new(trimmed);
+  // One component, and nothing else. The tests are `Path`'s own, not a list of
+  // banned characters, because the escapes a character list misses are real on
+  // Windows: a drive prefix (`C:run`) passes a separator check yet `Path::join`
+  // REPLACES the whole path with it, so the save would land outside the folder
+  // the user picked. Comparing `file_name` against the WHOLE string catches
+  // that, because a prefix is not part of the file name; a trailing separator
+  // is checked separately because it names a directory, not a file.
+  let parent_is_empty = path.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true);
+  let is_bare_file = path.file_name() == Some(OsStr::new(trimmed));
+  let ends_with_separator = trimmed.ends_with('/') || trimmed.ends_with('\\');
+  if !parent_is_empty || !is_bare_file || ends_with_separator {
+    return Err(format!("The {label} must be a single name, not a path"));
+  }
+  Ok(trimmed.to_string())
+}
+
 fn main() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
@@ -169,7 +243,8 @@ fn main() {
       stl_meta,
       read_stl_bytes,
       read_settings,
-      write_settings
+      write_settings,
+      save_run_export
     ])
     .run(tauri::generate_context!())
     .expect("error while running the Kayak Analyzer shell");

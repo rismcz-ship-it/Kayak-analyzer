@@ -10,8 +10,8 @@ import type { GZPoint } from './hydrostatics'
  * it forward, and the angle-of-vanishing-stability interpolation reads the two
  * samples either side of the crossing. That ordering is a contract, not luck:
  * the solver emits the curve by mapping one point per angle over an ascending
- * angle list, so the order is owned by the sweep rather than by whoever fills
- * the array.
+ * angle list, and the run export refuses to write a curve that is not, so the
+ * order is owned by the sweep rather than by whoever fills the array.
  */
 export interface GzMarks {
   /**

@@ -52,8 +52,8 @@ export interface LoadedMesh {
    * rescale (same file, corrected units) and identifies re-picks. EMPTY when
    * the page could not hash (no `crypto.subtle` - a plain-http host, an older
    * runtime): the load still completes, because the viewer and the solve do
-   * not need the hash, and `recordFromSolve` refuses the empty string so a
-   * record with no identity can never enter the roster.
+   * not need the hash; only a run export does, and it refuses to be written
+   * without one.
    */
   sha256Hex: string
 }
@@ -195,11 +195,11 @@ export default function Upload({
       try {
         // Identity of the RAW bytes, before any pipeline step can rewrite
         // them. Best-effort: a page that cannot hash still loads its mesh -
-        // the viewer, the solve and the form do not read the hash - and
-        // carries '' with a note, rather than losing the load to a
-        // Compare-only capability. Anything else a hashing failure could be
-        // still aborts here, as before. `recordFromSolve` refuses '' later, so
-        // a record with no identity never enters the roster.
+        // the viewer, the solve and the form never read the hash - and
+        // carries '' with an error line rather than failing the load over a
+        // capability only the export needs. A different hashing failure still
+        // aborts here, as before. An empty hash is refused by the run export,
+        // which cannot describe a mesh it cannot identify.
         let hash = ''
         try {
           hash = await sha256Hex(buffer)
