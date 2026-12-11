@@ -40,6 +40,12 @@ import type { LoadedMesh } from './Upload'
  * panel owns the numbers. The panel leads with the six metrics that decide a
  * comparison and keeps the full table behind one button, because a 23-row
  * table read as the page's headline makes the comparison unreadable.
+ *
+ * The OPENING is the Analyze tab's own: the stage is a plate over the drafting
+ * grid that draws what the overlay will show (two hulls on one waterline),
+ * and the panel opens on the skeleton of the readout it becomes - em-dash rows
+ * over empty tracks, a righting-arm plate with axes and no curve - rather than
+ * on a sentence about paperwork.
  */
 
 /**
@@ -294,6 +300,31 @@ function useSlotSolve(
   }, [mesh, weightKg, lcgPctLwl, kgMm, heelDeg, water, setSlot, solver])
 }
 
+/**
+ * The empty righting-arm plate: axes, no curve, both slots named.
+ *
+ * The Analyze tab's readout opens on this same shape, and it is the size of
+ * the chart that replaces it so the panel does not jump when a run lands. It
+ * carries no numbers: a placeholder holding values would be a claim about a
+ * sweep that never ran.
+ */
+function EmptyGzPlate() {
+  const { units } = useUnits()
+  return (
+    <div className="relative h-[190px] rounded-lg border border-dashed border-line-2 bg-white/[0.01]">
+      <span className="absolute left-3 top-2 text-[11px] text-ink-3">
+        GZ ({units === 'imperial' ? 'in' : 'mm'})
+      </span>
+      <div className="absolute inset-x-3 bottom-2 flex justify-between border-t border-line-2 pt-1 text-[11px] text-ink-3">
+        <span>0</span>
+        <span>15°</span>
+        <span>30°</span>
+        <span>45°</span>
+      </div>
+    </div>
+  )
+}
+
 export default function CompareView({ water, defaults, modelsPath = '' }: CompareViewProps) {
   /**
    * BOTH slots in ONE piece of state, so the stage's "Swap A / B" is a swap
@@ -523,43 +554,52 @@ export default function CompareView({ water, defaults, modelsPath = '' }: Compar
             />
           </div>
 
-          {anyResult ? (
-            <CompareDifference
-              a={resultA}
-              b={resultB}
-              conditions={conditions}
-              staleA={columnA.stale}
-              staleB={columnB.stale}
-            >
-              {/*
-                The two righting-arm curves, drawn between the metrics and the
-                sentence that reads them: the numbers say which is bigger, the
-                curves show the shape behind it, and the verdict says what it
-                means.
-              */}
-              <div className="mt-4">
-                <div className="mb-2 flex items-center gap-2">
-                  <h2 className="text-[11px] font-medium text-ink-3">Righting arm (GZ)</h2>
-                  <span className="flex-1" />
-                  <span className="flex items-center gap-3 text-[11px] text-ink-2">
-                    <span className="flex items-center gap-1">
-                      <i className="h-0.5 w-3 rounded-full bg-[#38bdf8]" />A
-                    </span>
-                    {resultB && (
-                      <span className="flex items-center gap-1">
-                        <i className="h-0.5 w-3 rounded-full bg-[#fb923c]" />B
-                      </span>
-                    )}
+          {/*
+            The comparison block, MOUNTED ALWAYS.
+
+            With no run on screen it is a SKELETON rather than a sentence: the
+            six rows stand as em-dashes over empty tracks, dimmed by the
+            block's own `both` rule, and the righting-arm plate below is axes
+            with no curve. The Analyze tab's readout opens on exactly this
+            shape, so both tabs open the same way - as the readout they become
+            rather than as paperwork - and one component answers for both the
+            empty frame and the loaded one, so the two can never drift apart.
+          */}
+          <CompareDifference
+            a={resultA}
+            b={resultB}
+            conditions={conditions}
+            staleA={columnA.stale}
+            staleB={columnB.stale}
+          >
+            {/*
+              The two righting-arm curves, drawn between the metrics and the
+              sentence that reads them: the numbers say which is bigger, the
+              curves show the shape behind it, and the verdict says what it
+              means.
+
+              B's chip is named once its slot has a curve - and while the plate
+              stands for BOTH slots' curves, because a legend with one chip
+              reads as the single-hull chart this tab never is.
+            */}
+            <div className="mt-4">
+              <div className="mb-2 flex items-center gap-2">
+                <h2 className="text-[11px] font-medium text-ink-3">Righting arm (GZ)</h2>
+                <span className="flex-1" />
+                <span className="flex items-center gap-3 text-[11px] text-ink-2">
+                  <span className="flex items-center gap-1">
+                    <i className="h-0.5 w-3 rounded-full bg-[#38bdf8]" />A
                   </span>
-                </div>
-                <CompareGzChart a={resultA} b={resultB} />
+                  {(resultB !== null || !anyResult) && (
+                    <span className="flex items-center gap-1">
+                      <i className="h-0.5 w-3 rounded-full bg-[#fb923c]" />B
+                    </span>
+                  )}
+                </span>
               </div>
-            </CompareDifference>
-          ) : (
-            <p className="mt-4 text-[11px] leading-snug text-ink-3">
-              Nothing to compare yet. Drop a hull into either slot to start.
-            </p>
-          )}
+              {anyResult ? <CompareGzChart a={resultA} b={resultB} /> : <EmptyGzPlate />}
+            </div>
+          </CompareDifference>
 
           {tableOpen && (
             <div className="mt-4 border-t border-line pt-3">
