@@ -41,11 +41,14 @@ import type { LoadedMesh } from './Upload'
  * comparison and keeps the full table behind one button, because a 23-row
  * table read as the page's headline makes the comparison unreadable.
  *
- * The OPENING is the Analyze tab's own: the stage is a plate over the drafting
- * grid that draws what the overlay will show (two hulls on one waterline),
- * and the panel opens on the skeleton of the readout it becomes - em-dash rows
- * over empty tracks, a righting-arm plate with axes and no curve - rather than
- * on a sentence about paperwork.
+ * The OPENING is the Analyze tab's own: the stage carries the SAME `Upload`
+ * card with its Browse button OFF (one component spells the look, so the two
+ * cannot drift; but this tab's hulls are loaded through the slots in the side
+ * panel, and a second Browse control on the stage would be a second front door
+ * to them) over the drafting grid the loaded stage draws on, and the panel
+ * opens on the skeleton of the readout it becomes - em-dash rows over empty
+ * tracks, a righting-arm plate with axes and no curve - rather than on a
+ * sentence about paperwork.
  */
 
 /**
@@ -523,6 +526,8 @@ export default function CompareView({ water, defaults, modelsPath = '' }: Compar
         nameB={nameB}
         caption={caption}
         onSwap={swapSlots}
+        onLoadMesh={(mesh) => (slotA.mesh ? attachMesh(1, mesh) : attachMesh(0, mesh))}
+        modelsPath={modelsPath}
       />
 
       <aside className="flex w-full shrink-0 flex-col border-t border-line bg-page lg:w-[420px] lg:border-t-0 lg:border-l">
