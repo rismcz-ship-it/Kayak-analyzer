@@ -619,8 +619,16 @@ check(rust.includes('The five commands'), 'the module doc lists five commands')
 
 const pkg = JSON.parse(
   new TextDecoder().decode(readFileSync(new URL('../package.json', import.meta.url))),
-) as { scripts: { test: string } }
-check(pkg.scripts.test.includes('tsx tests/verify-export.ts'), 'the suite is in the test chain')
+) as { scripts: { test: string; 'test:suites': string } }
+// The chain has two halves since the suites stopped running serially: the
+// registration list lives in test:suites, and `npm test` must actually run the
+// parallel runner that reads it. Either half alone would let this suite be
+// dropped from the gate without a failure.
+check(
+  pkg.scripts['test:suites'].includes('tsx tests/verify-export.ts') &&
+    pkg.scripts.test.includes('run-suites.mjs'),
+  'the suite is in the test chain',
+)
 
 // --- report ------------------------------------------------------------------
 
