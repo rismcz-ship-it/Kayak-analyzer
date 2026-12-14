@@ -1,0 +1,152 @@
+// Runs the verify-* assertion suites as parallel worker processes instead of a
+// single `&&` chain. The suite list is NOT duplicated here: it is read from the
+// package.json "test:suites" script, so that script stays the one place a new
+// suite gets registered (and remains runnable serially on its own).
+//
+// Fail-fast, like the old chain: the first genuine non-zero exit aborts the run
+// and kills the suites still in flight. Suites are independent processes, so
+// running them concurrently changes nothing about what is asserted -- only the
+// wall time. A suite killed by that abort is a victim, not a failure; a suite
+// that exceeds the timeout fails.
+//
+// Workers are scheduled, not batched: a finished suite's slot is refilled the
+// moment it frees. Launching in waves (wait for a whole batch) idles every
+// other worker on the wave's slowest member -- measured at ~34s of pure barrier
+// on a 6-worker run, which is more than half of what was left to win.
+//
+// Run: node tests/run-suites.mjs  (or plain `npm test`, which calls this)
+
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+
+const suites = []
+for (const part of pkg.scripts['test:suites'].split('&&')) {
+  const m = /tsx\s+tests\/(\S+\.tsx?)/.exec(part)
+  if (!m) throw new Error(`cannot parse a suite out of: ${part.trim()}`)
+  suites.push(m[1])
+}
+
+const WORKERS = Math.min(6, availableParallelism())
+const SUITE_TIMEOUT_MS = 600_000
+
+const width = Math.max(...suites.map((s) => s.length))
+
+const started = Date.now()
+const since = (t0) => `${((Date.now() - t0) / 1000).toFixed(1)}s`
+const elapsed = () => `[${since(started)}]`
+const write = (text) => process.stdout.write(text)
+
+let next = 0
+let running = 0
+let aborted = false
+let failures = 0
+let finished = 0
+const running_children = new Set()
+
+const runOne = (name) =>
+  new Promise((resolve) => {
+    // node --import tsx: the supported tsx entry for Node >= 20.6, so the
+    // runner never shells out to a bin shim (the repo path has spaces).
+    const child = spawn(process.execPath, ['--import', 'tsx', join('tests', name)], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const t0 = Date.now()
+    const onLine = (line) => write(`${elapsed()} [${name.padEnd(width)}] ${line}\n`)
+    let pending = ''
+    const onData = (chunk) => {
+      pending += chunk
+      const lines = pending.split('\n')
+      pending = lines.pop()
+      for (const line of lines) onLine(line)
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+
+    const timer = setTimeout(() => {
+      onLine(`TIMEOUT after ${SUITE_TIMEOUT_MS / 1000}s`)
+      child.kill()
+    }, SUITE_TIMEOUT_MS)
+
+    // One child can fire both 'error' and 'close' (a spawn failure does), and
+    // settling twice would corrupt the counters the run-end test reads.
+    let settled = false
+    const settle = (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      finished++
+      running--
+      resolve({ code, killedByAbort: child.abortKill === true })
+    }
+
+    child.on('error', (err) => {
+      onLine(`spawn failed: ${err.message}`)
+      settle(1)
+    })
+
+    child.on('close', (code) => {
+      if (pending) onLine(pending)
+      if (child.abortKill) {
+        write(`${elapsed()} [${name.padEnd(width)}] killed by the abort (not counted)\n`)
+      } else {
+        write(`${elapsed()} [${name.padEnd(width)}] exit ${code} in ${since(t0)}\n`)
+      }
+      settle(code ?? 1)
+    })
+
+    running_children.add(child)
+  })
+
+const summary = () =>
+  `${suites.length} suites, ${failures} failed, ` + `${since(started)} wall, ${WORKERS} workers`
+
+// Free-worker scheduling: fill every idle slot as soon as one frees. The
+// abort path (first genuine failure) stops the pump and kills what is in
+// flight; the run ends when the last in-flight suite settles.
+let endResolve
+const end = new Promise((resolve) => {
+  endResolve = resolve
+})
+
+const pump = () => {
+  while (!aborted && next < suites.length && running < WORKERS) {
+    const name = suites[next++]
+    running++
+    runOne(name).then(({ code, killedByAbort }) => {
+      // settle() already decremented `running` when the child closed.
+      if (code !== 0 && !killedByAbort) {
+        failures++
+        if (!aborted) {
+          aborted = true
+          write(`${elapsed()} FAIL ${name} (exit ${code}) -- aborting the run\n`)
+          for (const child of running_children) {
+            child.abortKill = true
+            child.kill()
+          }
+        } else {
+          write(`${elapsed()} FAIL ${name} (exit ${code})\n`)
+        }
+      }
+      if (finished >= suites.length || (aborted && running === 0)) endResolve()
+      else pump()
+    })
+  }
+  // Nothing left to launch: the run is over once the in-flight suites settle.
+  if (next >= suites.length && running === 0) endResolve()
+}
+
+pump()
+await end
+
+if (failures > 0) {
+  write(`\nFAIL: ${summary()}\n`)
+  process.exit(1)
+}
+write(`\n${summary()} - all passed\n`)

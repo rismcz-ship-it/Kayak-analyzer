@@ -63,7 +63,15 @@ typecheck` plus `npm exec -- biome check --write` on the touched files — and r
 on HEAD `009fd61` (2026-12-05): typecheck 2.0 s, the full gate 411 s (twenty-nine assertion
 suites + build) — a 205× difference; re-measured on the working tree of the run-export work
 (2026-12-10): typecheck 1.8 s, the full gate 486 s (thirty assertion suites + build) — a 277×
-difference. The gate answers the same question either way.
+difference; re-measured after the suite chain was made parallel (2026-12-14, HEAD with the
+runner): typecheck 1.7 s, the full gate ~215 s on the CI 80-case set and ~224 s on the
+240-case local one; and re-measured once more the same day, after the runner's scheduler
+stopped launching in waves: ~105 s suite stage / ~114 s gate on the CI 80-case set and
+~127 s / ~150 s on the 240-case local one. The ×-over-typecheck ratios above are history,
+not a live property — the suites now run 6-way
+parallel in `tests/run-suites.mjs` (cap `min(6, cores)`) on free-worker scheduling, so the
+suite stage is bounded by its slowest suite, not by its sum. The gate answers the same
+question either way; it just answers it in a quarter of the time.
 
 In detail, before completing any task:
 
@@ -104,7 +112,7 @@ Scripts in `tests/` — run when modifying the corresponding module. **They fall
 
 `test-*.ts` are `console.log` harnesses. They print numbers and **always exit 0**, so a wrong result still reports success — you must read the output.
 
-`verify-*.ts` are assertion suites. They compare against analytic ground truth or against the committed baseline, print `FAIL` lines, and **exit non-zero when a check fails**. Run them with `npm test`, which chains them and stops at the first failure. A few end with only explicit `exit 1` branches and return 0 by normal termination on success — that is expected, not a gap.
+`verify-*.ts` are assertion suites. They compare against analytic ground truth or against the committed baseline, print `FAIL` lines, and **exit non-zero when a check fails**. Run them with `npm test`, which runs them as parallel worker processes and stops on the first failure. The serial chain survives as `npm run test:suites`, and that script is the ONE place a new suite gets registered — `tests/run-suites.mjs` parses it for the suite list, so a suite added there but never run, or one run but never registered there, is a wiring change someone made deliberately. A few suites end with only explicit `exit 1` branches and return 0 by normal termination on success — that is expected, not a gap.
 
 Every `verify-*` suite needs `tests/test-kayak.stl` (2.0 MB, tracked in git). Without it they fail at import. Sixteen suites need no mesh: `verify-analytic.ts` and `verify-box-identity.ts` run on synthetic primitives, `verify-viewer-scene.ts` drives a library seam, `verify-inputs.ts` drives the pure input module, `verify-viewer-context.ts` the DOM-free context-loss seam, `verify-settings-overlay.ts` the settings window's pure dismissal and focus-return seam, `verify-export.ts` spells a run record from a fixture hull, the four Compare suites (`verify-compare-conditions.ts`, `verify-compare-display.ts`, `verify-compare-scene.ts` and `verify-slot-solver.ts`) read source text and fake stores instead of a hull, `verify-host.ts` fakes the Tauri shell through the two globals `@tauri-apps/api` itself reads, and the settings work's four (`verify-settings.ts`, `verify-units.ts`, `verify-settings-panel.tsx`, `verify-analysis-currency.ts`) assert pure modules and a static render. `test-lcb.mjs` reads a local hull that is _not_ in the repo and skips itself when it is absent. `verify-clipper-perf.ts` additionally needs `tests/fixtures/clip-golden.json`, the fixture it asserts identity against; its `note` key records the pre-change blob it was generated from (the generator itself is deliberately not kept in the repo).
 
@@ -147,7 +155,7 @@ Every `verify-*` suite needs `tests/test-kayak.stl` (2.0 MB, tracked in git). Wi
 
 | `verify-host.ts` | assert | Desktop host seam | The one module that knows there is a second world: `isDesktop` in both directions, the native dialog's options and `size_bytes` → `sizeBytes`, a cancelled or plural pick dismissed without reaching `stl_meta`, `readStlBytes` returning the exact `ArrayBuffer`, `createStore`'s hydrated read / instant write-through / serialised in-order writes / recovery after a failed one, `localTransport` over a fake `localStorage` (throwing API included), `diskTransport`'s JSON bag — a first run, a corrupted file, a non-object and an array payload all read as a first run — and `loadSettingsStore` picking the right transport. No mesh, no browser: the shell is faked through the two globals `@tauri-apps/api` itself reads |
 
-Run: `npm test` (all thirty assertion suites, stops on first failure) · `npm run test:print` (the `console.log` harnesses) · or a single file with `npm exec -- tsx tests/<file>.ts` / `node tests/test-lcb.mjs`
+Run: `npm test` (all thirty assertion suites in parallel, stops on first failure) · `npm run test:suites` (the same thirty, serially — the registration list) · `npm run test:print` (the `console.log` harnesses) · or a single file with `npm exec -- tsx tests/<file>.ts` / `node tests/test-lcb.mjs`
 
 **Published baseline** for the test hull after correct auto-orientation, asserted by `verify-orientation.ts`:
 bounds `2714.4 x 613.1 x 325.1 mm` (±0.5 mm), trim `+3.60°` (±0.05°), LCB–LCG offset `1.68 mm`,
@@ -185,6 +193,7 @@ src/lib/slot-solver.ts        one solve session per Compare slot, each on its ow
 src/lib/settings-overlay.ts   the settings window's dismissal and focus rules: Escape, the Tab wrap, the outside-click test and the usable-focus-return rule — pure, no DOM, so the dialog's keyboard behaviour is pinned without a browser
 src/components/                GzChart, ResultsPanel, Upload, Viewer3D, Switch, Rail, ConditionsPanel, AnalyzeStage, CompareView, SlotPanel, CompareTable, CompareGzChart, CompareDifference, CompareStage, SettingsPanel, SettingsOverlay, UnitsProvider
 src-tauri/installer/          the Windows installer: Inno Setup script + build/render scripts + wizard art. Tauri's bundler is OFF (`bundle.active: false`) because only Inno can paint the whole wizard dark; `npm run installer` is the packaging step, not `tauri build`
+tests/run-suites.mjs          the parallel suite runner: parses the `test:suites` chain for the list, runs min(6, cores) worker processes, fail-fast; no test content of its own
 tests/                        assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; `kayak_analyzer_solver.json` has a producer again (the results panel's save)
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app
