@@ -412,8 +412,69 @@ export default function Upload({
             <span>Watertight closed deck</span>
             <span aria-hidden="true">·</span>
             <span>≤ 25 MB</span>
+            <span aria-hidden="true">·</span>
+            {/*
+              The app's front door, so the privacy promise is made HERE rather
+              than in a Compare slot's drop control, where it wrapped into a
+              paragraph and made the whole target a billboard.
+            */}
+            <span>parsed in memory, nothing is uploaded</span>
           </div>
         </section>
+      ) : compact ? (
+        // The Compare slot's drop target: a CONTROL, not a billboard.
+        //
+        // The slot card is half a panel wide, so a tall dashed brick with a
+        // wrapped microcopy paragraph dominated the card that exists to show
+        // the comparison. This keeps the whole affordance - drop, click, and
+        // the error a failed pick raises - in two short lines beside a small
+        // icon, and it stays a single full-width button, so the drop zone is
+        // the browse button rather than a region with a button inside it.
+        <button
+          type="button"
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+          onClick={openPicker}
+          className={[
+            'group flex w-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed px-3 py-2 text-center transition-colors',
+            dragging
+              ? 'border-accent-500 bg-accent-500/10'
+              : 'border-line-2 bg-panel/40 hover:border-ink-3 hover:bg-panel',
+          ].join(' ')}
+        >
+          {busy ? (
+            <span className="text-[12px] text-ink-2">Parsing…</span>
+          ) : (
+            <>
+              <span className="flex items-center gap-1.5">
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 flex-none text-ink-3 transition-colors group-hover:text-ink-2"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"
+                  />
+                </svg>
+                <span className="text-[12px] font-medium text-ink">
+                  {prompt ?? 'Load another hull'}
+                </span>
+              </span>
+              <span className="text-[11px] text-ink-3">or click to browse</span>
+            </>
+          )}
+          {error && (
+            <span className="block max-w-[30ch] text-[11px] leading-snug text-bad" title={error}>
+              {error}
+            </span>
+          )}
+        </button>
       ) : (
         <button
           type="button"
@@ -426,12 +487,12 @@ export default function Upload({
             dragging
               ? 'border-accent-500 bg-accent-500/10'
               : 'border-line-2 bg-panel/40 hover:border-ink-3 hover:bg-panel',
-            compact ? 'gap-1 px-4 py-5' : 'gap-2 px-6 py-14',
+            'gap-2 px-6 py-14',
           ].join(' ')}
         >
           <svg
             aria-hidden="true"
-            className={compact ? 'h-6 w-6 text-ink-3' : 'h-10 w-10 text-ink-3'}
+            className="h-10 w-10 text-ink-3"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -448,12 +509,8 @@ export default function Upload({
             <span className="block text-sm text-ink-2">Parsing…</span>
           ) : (
             <>
-              <span className="block text-sm font-medium text-ink">
-                {compact ? (prompt ?? 'Load another hull') : 'Drop an STL hull here'}
-              </span>
-              <span className="block text-xs text-ink-3">
-                or click to browse · ≤ 25 MB · parsed in memory, nothing is uploaded
-              </span>
+              <span className="block text-sm font-medium text-ink">Drop an STL hull here</span>
+              <span className="block text-xs text-ink-3">or click to browse · ≤ 25 MB</span>
             </>
           )}
           {error && (

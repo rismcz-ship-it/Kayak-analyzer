@@ -24,6 +24,21 @@ if (-not (Test-Path $appExe)) {
     throw 'src-tauri/target/release/kayak-analyzer.exe is missing; run `npm run tauri build -- --no-bundle` first.'
 }
 
+# Tauri embeds the built frontend into the exe at compile time, so an exe built
+# without a valid ../dist installs perfectly and then opens on
+# `asset not found: index.html` — a silent failure, because nothing in the build
+# reports it. Vite's hashed entry name only appears in a binary that carries
+# dist/index.html, so its absence proves the frontend never made it in.
+$entry = Get-ChildItem (Join-Path $here '..\..\dist\assets\index-*.js') -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $entry) {
+    throw 'dist/assets/index-*.js is missing; run `npm run build` (or `npm run installer`, which builds it) first.'
+}
+$exeText = [System.IO.File]::ReadAllText($appExe, [System.Text.Encoding]::GetEncoding(28591))
+if (-not $exeText.Contains($entry.Name)) {
+    throw "kayak-analyzer.exe was compiled without the built frontend (no $($entry.Name) inside it). Rebuild with a valid dist: `npm run installer`."
+}
+
 # The version lives in tauri.conf.json; passing it keeps the installer from
 # drifting away from the app it packages.
 $config = Get-Content (Join-Path $here '..\tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json

@@ -13,7 +13,7 @@ window black, not just the artwork.
 | File                  | What it is                                                                    |
 | --------------------- | ----------------------------------------------------------------------------- |
 | `kayak-analyzer.iss`  | The installer script: layout, copy, shortcuts, uninstaller                     |
-| `build.ps1`           | Finds `ISCC.exe`, passes the app version in, compiles the script              |
+| `build.ps1`           | Finds `ISCC.exe`, passes the app version in, checks the app carries its frontend, compiles the script |
 | `wizard.png`          | The welcome/finish artwork — 404×772, black ground                            |
 | `wizard.html`         | Design source for `wizard.png`                                                |
 | `render.ps1`          | Re-renders `wizard.png` through Edge or Chrome                                |
@@ -28,6 +28,15 @@ version (`AppVersion`) and the four-part file version (`FileVersion`) that Inno'
 `VersionInfoVersion` wants. Nothing in the script carries a literal version, so the installer
 cannot drift away from the app it packages — including the version shown in Explorer's
 *Properties* dialog.
+
+## The exe must carry its frontend
+
+Tauri compiles `../dist` **into** `kayak-analyzer.exe`, not beside it. An exe built
+while `dist` was absent or empty installs and runs without a word of complaint, then
+shows `asset not found: index.html` — nothing in the build says the frontend never
+made it in. `build.ps1` refuses to compile a setup from such a binary: vite's hashed
+entry name (`index-<hash>.js`) is only present in an exe that embeds
+`dist/index.html`, so the check cannot pass by accident.
 
 ## The file is UTF-8 **with a BOM**, and that is required
 
