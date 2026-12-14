@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { TrimSolveResult } from '../lib/hydrostatics'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
 import { useUnits } from './UnitsProvider'
-import type { LoadedMesh } from './Upload'
+import Upload, { type LoadedMesh } from './Upload'
 import {
   applySharedWaterSurface,
   applySlotResultToScene,
@@ -60,30 +60,10 @@ const FLOOR_SPAN_FACTOR = 3.6
 
 /**
  * Both slot colours as CSS strings, read from the ONE place they are declared
- * (`Viewer3D`'s `SLOT_COLORS`) so the stage's badges, its foot and its empty
- * diagram cannot spell a colour the scene does not use.
+ * (`Viewer3D`'s `SLOT_COLORS`) so the stage's badges and its foot cannot spell a
+ * colour the scene does not use.
  */
 const SLOT_CSS = SLOT_COLORS.map((colour) => `#${colour.toString(16).padStart(6, '0')}`)
-
-/**
- * A hull's side profile, centred on its own waterline: deck at −17, keel at
- * +14, stern left and bow right.
- *
- * ONE shape, placed twice in the empty stage. This tab's argument is two hulls
- * on ONE waterline, so the two silhouettes share the datum line and differ
- * only in how deep each sits - which is the whole reading rule the overlay
- * teaches, drawn before there is a hull to draw.
- */
-const HULL_PROFILE =
-  'M -132 0 C -104 -13 -60 -17 0 -17 C 60 -17 104 -13 132 0 C 104 8 60 14 0 14 C -60 14 -104 8 -132 0 Z'
-
-/**
- * Where the empty stage's two silhouettes sit on the shared waterline, as the
- * SVG translate that puts each profile's origin on the line's height: the
- * shallower hull floats higher (its keel closer under the line) and the deeper
- * one lower.
- */
-const EMPTY_SILHOUETTE_Y = [56, 70] as const
 
 interface CompareStageProps {
   meshA: LoadedMesh | null
@@ -97,6 +77,21 @@ interface CompareStageProps {
   caption: string
   /** Swap the two slots; only offered when both hold something. */
   onSwap: () => void
+  /**
+   * Load a hull from the stage's own drop card.
+   *
+   * The card is the Analyze tab's stage `Upload`, unchanged - one component
+   * spells the tab's front door, so the two tabs cannot drift apart - and it
+   * fills the FIRST empty slot, which while the card is showing is always A.
+   * The panels' own strips still load the second hull and replace either.
+   */
+  onLoadMesh: (mesh: LoadedMesh) => void
+  /**
+   * The Settings page's models folder, handed to the native STL dialog as its
+   * start folder. Empty means the system default, which is what the
+   * no-argument `pickStl` gives.
+   */
+  modelsPath?: string
 }
 
 function positionsOf(mesh: LoadedMesh): Float32Array {
@@ -169,6 +164,8 @@ export default function CompareStage({
   nameB,
   caption,
   onSwap,
+  onLoadMesh,
+  modelsPath,
 }: CompareStageProps) {
   const { lengthMm, volumeLiters } = useUnits()
   const mountRef = useRef<HTMLDivElement>(null)
@@ -492,61 +489,21 @@ export default function CompareStage({
         )}
 
         {empty && !glFailed && (
-          <div className="stage-grid absolute inset-0 z-10 grid place-items-center bg-page px-6 text-center">
+          <div className="stage-grid absolute inset-0 z-10 grid place-items-center bg-page px-6">
             {/*
-              The empty stage is a PLATE, not a notice: the same drafting grid
-              the Analyze tab's stage opens on, and a diagram of the one thing
-              this tab does - two hulls on one waterline, one inside the other,
-              the deeper one floating lower. It says what a loaded stage shows
-              instead of asking for a file, so the tab opens as a composed frame
-              rather than as paperwork over a void.
+              The empty stage is the Analyze tab's own front door: the SAME
+              `Upload` card with its Browse button OFF - one component spells
+              the look, so the two tabs cannot drift apart, but this tab loads
+              its hulls through the slots in the side panel and a second Browse
+              control here read as a second front door to them. Dropping a file
+              on the card still works: it fills the first empty slot.
             */}
-            <div className="w-[min(420px,92%)]">
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 360 112"
-                className="mx-auto h-28 w-full max-w-[360px]"
-              >
-                {/* The shared waterline: the datum plane of the whole tab. */}
-                <line
-                  x1={18}
-                  y1={62}
-                  x2={342}
-                  y2={62}
-                  strokeWidth={1}
-                  className="stroke-accent-500/40"
-                />
-                {/*
-                  Each silhouette carries its slot's colour and is dashed,
-                  because it stands for a hull rather than being one. B is
-                  drawn first and A over it, exactly as the overlay draws them.
-                */}
-                {([1, 0] as const).map((index) => (
-                  <path
-                    key={index}
-                    d={HULL_PROFILE}
-                    transform={`translate(200 ${EMPTY_SILHOUETTE_Y[index]})`}
-                    fill={SLOT_CSS[index]}
-                    fillOpacity={0.1}
-                    stroke={SLOT_CSS[index]}
-                    strokeOpacity={0.5}
-                    strokeWidth={1}
-                    strokeDasharray="4 4"
-                  />
-                ))}
-                <text x={30} y={60} fontSize={13} fontWeight={600} fill={SLOT_CSS[0]}>
-                  A
-                </text>
-                <text x={30} y={74} fontSize={13} fontWeight={600} fill={SLOT_CSS[1]}>
-                  B
-                </text>
-              </svg>
-              <p className="mt-4 text-[15px] text-ink">Two hulls, one waterline</p>
-              <p className="mx-auto mt-1 max-w-[44ch] text-[12px] leading-snug text-ink-3">
-                Drop a hull into slots A and B. They float on the same surface, one inside the
-                other, so the hull that draws more water sits lower.
-              </p>
-            </div>
+            <Upload
+              onLoaded={onLoadMesh}
+              modelsPath={modelsPath}
+              prompt="Drop a hull here"
+              withBrowse={false}
+            />
           </div>
         )}
       </div>
