@@ -24,6 +24,7 @@ declare module 'node:url' {
 
 declare module 'node:os' {
   export function homedir(): string
+  export function availableParallelism(): number
 }
 
 declare module 'node:crypto' {
@@ -32,8 +33,33 @@ declare module 'node:crypto' {
   }
 }
 
+// The surface the sharded suites use to run their case matrix in parallel
+// child processes: spawn this same file with an env marker, stream the
+// children's output, and read back a JSON tally line. Mirrors what
+// tests/run-suites.mjs does one level up.
+declare module 'node:child_process' {
+  export function spawn(
+    command: string,
+    args?: readonly string[],
+    options?: {
+      cwd?: string
+      env?: Record<string, string | undefined>
+      stdio?: Array<'ignore' | 'pipe'>
+    },
+  ): {
+    stdout: { on(event: 'data', listener: (chunk: Buffer) => void): void }
+    stderr: { on(event: 'data', listener: (chunk: Buffer) => void): void }
+    on(event: 'error', listener: (err: Error) => void): void
+    on(event: 'close', listener: (code: number | null) => void): void
+    kill(): void
+  }
+}
+
 declare const process: {
   exit(code?: number): never
+  execPath: string
+  cwd(): string
   env: Record<string, string | undefined>
   argv: string[]
+  stdout: { write(text: string, callback?: () => void): void }
 }

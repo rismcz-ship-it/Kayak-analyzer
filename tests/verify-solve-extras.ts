@@ -37,8 +37,23 @@
 // box the answer is closed-form, on the real hull it is a plausibility band.
 //
 // Run: npm.cmd exec -- tsx tests/verify-solve-extras.ts
+//
+// The ten sections are sharded across worker processes. Each section opens
+// its own mesh and runs its own solves, so splitting the sections across
+// children changes nothing about what is asserted - only the wall time. The
+// parent spawns `KAYAK_SHARD_COUNT` children (default min(3, cores); set it
+// to 1 to force the old serial path), streams their output, and merges the
+// per-child tallies into the same summary and the same exit code. Sections
+// are handed out by longest-processing-time over measured weights, so every
+// child finishes at about the same time; the weights only rebalance - each
+// section runs exactly once, whoever runs it, and every check, check count
+// and the PASS/FAIL wording are identical to the serial version. A child
+// that dies without reporting its tally fails the suite.
 
+import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import {
   applyPitchY,
@@ -108,8 +123,8 @@ function boxMesh(L: number, B: number, T: number): Float32Array {
 }
 
 // ---------------------------------------------------------------------------
-console.log('=== 1. analytic box 2000 x 600 x 400 at 50 kg ===')
-{
+function section1(): void {
+  console.log('=== 1. analytic box 2000 x 600 x 400 at 50 kg ===')
   const L = 2000
   const B = 600
   const d = (50e6 / (L * B)).toFixed(4) // exact draft, printed for reference
@@ -151,8 +166,8 @@ console.log('=== 1. analytic box 2000 x 600 x 400 at 50 kg ===')
 // waterplane gives Iy = L^3*B/12 and Ix = L*B^3/12 by the same formula, so an
 // implementation that swapped them would still be right here. Heeling the box
 // widens the waterplane to L x w, and each moment must follow its own axis.
-console.log('=== 2. heeled box: the two second moments keep their own axes ===')
-{
+function section2(): void {
+  console.log('=== 2. heeled box: the two second moments keep their own axes ===')
   const L = 2000
   const B = 600
   const T = 400
@@ -221,8 +236,8 @@ console.log('=== 2. heeled box: the two second moments keep their own axes ===')
 // The GZ point carries the draft and the freeboards that the deck-edge
 // immersion scan interpolates between — including the 0 deg point, which is the
 // lower anchor of the first interpolation step.
-console.log('=== 3. GZ points carry draft and freeboard ===')
-{
+function section3(): void {
+  console.log('=== 3. GZ points carry draft and freeboard ===')
   const curve = compute_gz_curve_geometric(boxMesh(2000, 600, 400), 50, 100)
   check(
     'curve length is unchanged',
@@ -255,8 +270,8 @@ console.log('=== 3. GZ points carry draft and freeboard ===')
 // solveTrim's return is an EXPLICIT field list, so a field that exists on
 // Draft0TrimResult but is forgotten there silently vanishes from the result the
 // app reads. Assert on the object solveTrim returns, not on the pieces.
-console.log('=== 4. solveTrim reports the extras (box) ===')
-{
+function section4(): void {
+  console.log('=== 4. solveTrim reports the extras (box) ===')
   const L = 2000
   const B = 600
   const r = solveTrim(boxMesh(L, B, 400), 50, { kgMm: 100 })
@@ -319,8 +334,8 @@ const APP_WINDOW = {
   kgMm: DEFAULT_KG_MM,
 }
 
-console.log('=== 5. solveTrim extras on the real hull (75 kg) ===')
-{
+function section5(): void {
+  console.log('=== 5. solveTrim extras on the real hull (75 kg) ===')
   const hull = openHull()
   const hullBounds = computeBounds(hull)
   const r = solveTrim(hull, 75, APP_WINDOW)
@@ -433,8 +448,8 @@ console.log('=== 5. solveTrim extras on the real hull (75 kg) ===')
 // coarseCount + fineCount times (30 at the app window: 19 coarse at 0.5 deg over
 // +/-4.5, then 11 fine at 0.1 deg over +/-0.5) and must not perturb the solve by
 // a single bit.
-console.log('=== 6. onAngle reports the sweep and does not perturb it ===')
-{
+function section6(): void {
+  console.log('=== 6. onAngle reports the sweep and does not perturb it ===')
   const hull = openHull()
   const seen: AngleInfo[] = []
   const withCb = solveTrim(hull, 75, { ...APP_WINDOW, onAngle: (info) => seen.push({ ...info }) })
@@ -537,8 +552,8 @@ console.log('=== 6. onAngle reports the sweep and does not perturb it ===')
 // hull frame so it can be compared with the LCG; the waterplane centroid was
 // copied through un-rotated, so the two x-coordinates in one result disagreed
 // by ~1.1 mm and the LCF was not the point its own LCB was measured against.
-console.log('=== 7. the reported LCF shares the LCB frame ===')
-{
+function section7(): void {
+  console.log('=== 7. the reported LCF shares the LCB frame ===')
   const positions = openHull()
   const r = solveTrim(positions, 75, APP_WINDOW)
 
@@ -574,8 +589,8 @@ console.log('=== 7. the reported LCF shares the LCB frame ===')
 // the three load cases below exercise all three branches of the derivation: no
 // crossing (null), a crossing between two samples (interpolated), and already
 // immersed at rest (0).
-console.log('=== 8. endTipImmersionDeg across load cases ===')
-{
+function section8(): void {
+  console.log('=== 8. endTipImmersionDeg across load cases ===')
   const hull = openHull()
   const at = (kg: number) => solveTrim(hull, kg, APP_WINDOW).endTipImmersionDeg
 
@@ -611,8 +626,8 @@ console.log('=== 8. endTipImmersionDeg across load cases ===')
 // curve, NOT a sheer-line immersion. Two consequences are asserted so the
 // naming cannot drift back: it must not move when the caller fixes a heel, and
 // it must not be reported as a deck-edge figure.
-console.log('=== 9. endTipImmersionDeg does not follow fixedHeelDeg ===')
-{
+function section9(): void {
+  console.log('=== 9. endTipImmersionDeg does not follow fixedHeelDeg ===')
   const angles = [0, 10, 20].map(
     (heel) => solveTrim(openHull(), 150, { ...APP_WINDOW, fixedHeelDeg: heel }).endTipImmersionDeg,
   )
@@ -646,8 +661,8 @@ console.log('=== 9. endTipImmersionDeg does not follow fixedHeelDeg ===')
 // hull or to the bisection window cannot make it flaky, while a density factor
 // the solver failed to apply is a 2.44% draft error (~1 mm here), still six
 // times outside it and separately caught by the closed-form check above.
-console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) ===')
-{
+function section10(): void {
+  console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) ===')
   const L = 2000
   const B = 600
   const T = 400
@@ -856,5 +871,170 @@ console.log('=== 10. water density is one solve option (fresh 1000 / salt 1025) 
   )
 }
 
-console.log(fails === 0 ? `\nALL ${checks} CHECKS PASS` : `\n${fails} OF ${checks} CHECK(S) FAILED`)
-process.exit(fails === 0 ? 0 : 1)
+// ---------------------------------------------------------------------------
+// Sharding. Each section is an independent function now; the table below is
+// the one place they are registered, with the seconds each one measured on
+// the committed hull (a real-hull `solveTrim` is ~9 s here; a box solve is
+// under a second). The weights drive the longest-processing-time split the
+// parent hands to its children.
+const SECTIONS: { name: string; weight: number; run: () => void }[] = [
+  { name: '1', weight: 0.03, run: section1 },
+  { name: '2', weight: 0.05, run: section2 },
+  { name: '3', weight: 0.12, run: section3 },
+  { name: '4', weight: 0.25, run: section4 },
+  { name: '5', weight: 10.8, run: section5 },
+  { name: '6', weight: 18.9, run: section6 },
+  { name: '7', weight: 8.7, run: section7 },
+  { name: '8', weight: 20.2, run: section8 },
+  { name: '9', weight: 20.6, run: section9 },
+  { name: '10', weight: 21.8, run: section10 },
+]
+
+/** Longest-processing-time split: heaviest section onto the idle-est child. */
+function assignSections(shardCount: number): number[][] {
+  const bins: number[][] = Array.from({ length: shardCount }, () => [])
+  const loads: number[] = new Array(shardCount).fill(0)
+  const order = SECTIONS.map((_, i) => i).sort((a, b) => SECTIONS[b].weight - SECTIONS[a].weight)
+  for (const i of order) {
+    let best = 0
+    for (let b = 1; b < shardCount; b++) {
+      if (loads[b] < loads[best]) best = b
+    }
+    bins[best].push(i)
+    loads[best] += SECTIONS[i].weight
+  }
+  return bins
+}
+
+/** The machine-readable line every child writes last, before exiting. */
+const TALLY_PREFIX = '__TALLY__ '
+
+interface Tally {
+  checks: number
+  fails: number
+  sections: number[]
+}
+
+// --- child mode: some of the sections ---------------------------------------
+
+const shardEnv = process.env.KAYAK_EXTRAS_SHARD
+if (shardEnv) {
+  const [shardRaw, countRaw] = shardEnv.split('/')
+  const bins = assignSections(Number(countRaw))
+  const mine = bins[Number(shardRaw)] ?? []
+  for (const i of mine) SECTIONS[i].run()
+  const tally: Tally = { checks, fails, sections: [...mine].sort((a, b) => a - b) }
+  // Exit only once the tally has been flushed: exiting immediately after
+  // write() can truncate the line, and the parent reads a truncated tally
+  // as a dead shard. A non-zero exit here is only a hint for whoever reads
+  // the log; the parent re-derives the verdict from the tally.
+  const code = fails === 0 ? 0 : 1
+  process.stdout.write(`${TALLY_PREFIX}${JSON.stringify(tally)}\n`, () => process.exit(code))
+}
+
+// --- parent mode: run the sections in worker processes ----------------------
+
+// 3 shards is the measured sweet spot: every child re-opens the mesh, so past
+// ~3 the extra children only add prep. The runner supplies the rest of the
+// parallelism (12 workers here), so the process count stays near the core
+// count rather than double it.
+const SHARD_COUNT = Number(process.env.KAYAK_SHARD_COUNT ?? Math.min(3, availableParallelism()))
+const selfPath = fileURLToPath(new URL(import.meta.url))
+
+/**
+ * Run one shard child and return its tally, or null if it died before
+ * reporting. Output is streamed through, so a child's section output appears
+ * in this process's log exactly as the serial version printed it - the
+ * sections of different children interleave at the chunk boundaries.
+ */
+function spawnShard(shard: number, shardCount: number): Promise<Tally | null> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', selfPath], {
+      cwd: process.cwd(),
+      env: { ...process.env, KAYAK_EXTRAS_SHARD: `${shard}/${shardCount}` },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let tally: Tally | null = null
+    let pending = ''
+    const onData = (chunk: Buffer) => {
+      pending += chunk.toString()
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.startsWith(TALLY_PREFIX)) {
+          tally = JSON.parse(line.slice(TALLY_PREFIX.length)) as Tally
+        } else {
+          console.log(line)
+        }
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('close', () => {
+      if (pending.length > 0 && !pending.startsWith(TALLY_PREFIX)) console.log(pending)
+      resolve(tally)
+    })
+  })
+}
+
+/** The serial path: one process, every section. Also the fallback. */
+function runSerial(): void {
+  for (const section of SECTIONS) section.run()
+  console.log(
+    fails === 0 ? `\nALL ${checks} CHECKS PASS` : `\n${fails} OF ${checks} CHECK(S) FAILED`,
+  )
+  process.exit(fails === 0 ? 0 : 1)
+}
+
+async function main(): Promise<void> {
+  if (SHARD_COUNT <= 1) {
+    runSerial()
+    return
+  }
+
+  const results = await Promise.all(
+    Array.from({ length: SHARD_COUNT }, (_, i) => spawnShard(i, SHARD_COUNT)),
+  )
+  const tallies: Tally[] = []
+  const deadShards: number[] = []
+  results.forEach((tally, i) => {
+    if (tally) tallies.push(tally)
+    else deadShards.push(i)
+  })
+
+  // Every section must have run exactly once, in exactly one child: a dead
+  // child, or two children handed the same section, are both wiring faults
+  // the tallies can see directly.
+  const ran: number[] = []
+  for (const tally of tallies) ran.push(...tally.sections)
+  ran.sort((a, b) => a - b)
+  const allOnce = ran.length === SECTIONS.length && ran.every((s, i) => s === i)
+
+  let childChecks = 0
+  let childFails = 0
+  for (const tally of tallies) {
+    childChecks += tally.checks
+    childFails += tally.fails
+  }
+  if (deadShards.length > 0) {
+    childFails++
+    console.log(`  shard(s) died without reporting: ${deadShards.join(', ')}`)
+  }
+  if (!allOnce) {
+    childFails++
+    console.log(
+      `  sections ran: ${ran.map((s) => s + 1).join(',')} — expected 1..${SECTIONS.length}`,
+    )
+  }
+
+  const totalChecks = checks + childChecks
+  const totalFails = fails + childFails
+  console.log(
+    totalFails === 0
+      ? `\nALL ${totalChecks} CHECKS PASS`
+      : `\n${totalFails} OF ${totalChecks} CHECK(S) FAILED`,
+  )
+  process.exit(totalFails === 0 ? 0 : 1)
+}
+
+void main()
