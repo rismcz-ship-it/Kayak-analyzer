@@ -41,8 +41,10 @@
 // The ten sections are sharded across worker processes. Each section opens
 // its own mesh and runs its own solves, so splitting the sections across
 // children changes nothing about what is asserted - only the wall time. The
-// parent spawns `KAYAK_SHARD_COUNT` children (default min(3, cores); set it
-// to 1 to force the old serial path), streams their output, and merges the
+// parent spawns `KAYAK_SHARD_COUNT` children (default: up to 3, but only
+// from the cores the 12-worker suite runner leaves idle, so 1 - the serial
+// path - on a 4-core CI box; set it explicitly to force a count), streams
+// their output, and merges the
 // per-child tallies into the same summary and the same exit code. Sections
 // are handed out by longest-processing-time over measured weights, so every
 // child finishes at about the same time; the weights only rebalance - each
@@ -934,11 +936,18 @@ if (shardEnv) {
 
 // --- parent mode: run the sections in worker processes ----------------------
 
-// 3 shards is the measured sweet spot: every child re-opens the mesh, so past
-// ~3 the extra children only add prep. The runner supplies the rest of the
-// parallelism (12 workers here), so the process count stays near the core
-// count rather than double it.
-const SHARD_COUNT = Number(process.env.KAYAK_SHARD_COUNT ?? Math.min(3, availableParallelism()))
+// Shard only into cores the 12-worker suite runner leaves idle: with 30
+// suites the runner keeps 12 (or all of `availableParallelism()`) busy, so
+// its spare cores are what a shard child can actually use. On a 16-core box
+// that is 4 spare cores -> 3 shards; on CI's 4 cores it is none -> 1 (the
+// serial path), where sharding would only split the same cores into more
+// processes and re-open the mesh per child. Every child re-opens the mesh,
+// so past 3 the extra children only add prep. KAYAK_SHARD_COUNT overrides.
+const RUNNER_WORKER_CAP = 12
+const SHARD_COUNT = Number(
+  process.env.KAYAK_SHARD_COUNT ??
+    Math.max(1, Math.min(3, availableParallelism() - RUNNER_WORKER_CAP)),
+)
 const selfPath = fileURLToPath(new URL(import.meta.url))
 
 /**
