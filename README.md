@@ -23,9 +23,6 @@ computed on your machine. Nothing you load leaves it.
 3. Launch **Kayak Analyzer** from the Start menu. Settings persist in
    `%APPDATA%\com.kayak.analyzer\settings.json`.
 
-A first-run walkthrough written for someone who has never seen the app:
-[docs/teacher-quick-start.md](docs/teacher-quick-start.md).
-
 ## Quick Start
 
 Desktop: launch the app, click **Browse files**, pick a `.stl` hull.
@@ -186,7 +183,6 @@ src-tauri/installer/          the Windows installer: Inno Setup script, artwork,
 tests/                        thirty assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; one has a producer (the results panel's save)
 docs/notes/tauri-port.md      the desktop port decision brief and its verification table
-docs/teacher-quick-start.md   the one-page first-run walkthrough
 .opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app
 ```
 

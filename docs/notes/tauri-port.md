@@ -172,7 +172,7 @@ added to it and is verified by a passing `cargo check`.
 1. **Will anyone but Richard run this app?** Gates packaging and signing, not the
    architecture. **Answered 2026-12-09: yes — Richard's teacher gets the first installer.**
    Only the SmartScreen question that follows from an unsigned build remains (documented for
-   the tester in `docs/teacher-quick-start.md`).
+   the tester in the installer release notes).
 2. **Which path does the desktop app actually run — the fleet or the serial fallback?**
    The nested `worker_threads` measurement proves the coordinator and the speedup under
    Node; nested module workers RUNNING in WebView2/Chromium is still unmeasured (see
@@ -187,7 +187,7 @@ added to it and is verified by a passing `cargo check`.
    `npm run installer`; it was NSIS until 2026-12-10, when the whole wizard was rebuilt in Inno
    Setup so it could be black end to end).
    Signing is the only thing packaging still lacks: an unsigned installer shows the teacher a
-   SmartScreen wall (trap 3, now real — see `docs/teacher-quick-start.md`). A code-signing
+   SmartScreen wall (trap 3, now real on the teacher's first launch). A code-signing
    certificate is the only honest fix and is a purchase, not code.
 2. The folder watcher (`notify`) and a save-to-disk export (`references/` schemas still
    have no producer — that export was removed 2026-11-26) are both deliberately **not**
