@@ -1,4 +1,9 @@
-@import "tailwindcss";
+/* Classes live only under src/. Automatic content detection otherwise scans
+   the whole repo (vendored skill packs, docs, the Rust shell), which costs
+   seconds per cold build; source(none) plus an explicit @source keeps it to
+   the files that can actually carry a class name. */
+@import "tailwindcss" source(none);
+@source "./**/*.{ts,tsx}";
 
 /*
   The redesign's token set. Four neutral levels, one stroke family, three text
