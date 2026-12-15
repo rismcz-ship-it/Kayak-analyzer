@@ -4,7 +4,9 @@
 // suite gets registered (and remains runnable serially on its own).
 //
 // Fail-fast, like the old chain: the first genuine non-zero exit aborts the run
-// and kills the suites still in flight. Suites are independent processes, so
+// and kills the suites still in flight -- with their PROCESS TREES, because a
+// sharded suite's children are grandchildren of this runner, and kill() reaches
+// a direct child only. Suites are independent processes, so
 // running them concurrently changes nothing about what is asserted -- only the
 // wall time. A suite killed by that abort is a victim, not a failure; a suite
 // that exceeds the timeout fails.
@@ -32,8 +34,24 @@ for (const part of pkg.scripts['test:suites'].split('&&')) {
   suites.push(m[1])
 }
 
-const WORKERS = Math.min(6, availableParallelism())
+// 12, not 6: with thirty suites the stage is bounded by TOTAL work / workers,
+// not by the single slowest suite (measured: 721 s of suite time over 6 workers
+// packs to ~120 s and leaves 10 of this machine's 16 cores idle), so the cap is
+// the lever, not the schedule. Headroom is left for the three sharded suites'
+// children (3 each): a sharded suite's parent is idle while its children work,
+// so the peak is 12 workers plus up to 9 grandchildren. A 2-core CI runner
+// still gets 2.
+const WORKERS = Math.min(12, availableParallelism())
 const SUITE_TIMEOUT_MS = 600_000
+
+// A stale KAYAK_*_SHARD marker in the caller's environment would start a
+// sharded suite in CHILD mode, before any of its parent logic runs, and a
+// child exits 0 after one slice -- the runner would then record a suite that
+// passed on a third of its cases. Strip the markers from what suites inherit.
+const SUITE_ENV = { ...process.env }
+for (const marker of ['KAYAK_TRIM_SHARD', 'KAYAK_EXTRAS_SHARD', 'KAYAK_FLEET_SHARD']) {
+  delete SUITE_ENV[marker]
+}
 
 const width = Math.max(...suites.map((s) => s.length))
 
@@ -49,12 +67,47 @@ let failures = 0
 let finished = 0
 const running_children = new Set()
 
+/**
+ * Kill a suite and everything it spawned. `child.kill()` terminates the
+ * suite only; a sharded suite's own children are grandchildren of this
+ * runner, and an abort that leaves them alive keeps up to nine workers
+ * burning CPU into a broken pipe until they finish on their own. The tree
+ * goes instead: the suite's process GROUP on POSIX (each suite is spawned
+ * detached so it leads one), `taskkill /T` on Windows.
+ */
+const killTree = (child) => {
+  if (!child.pid) return
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    // The group is already gone; the tree-kill is best effort either way.
+  }
+}
+
+// A suite in its own process group no longer shares the terminal's Ctrl+C,
+// so reap the trees here too, or an interrupted run would orphan them.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    aborted = true
+    for (const child of running_children) killTree(child)
+    process.exit(1)
+  })
+}
+
 const runOne = (name) =>
   new Promise((resolve) => {
     // node --import tsx: the supported tsx entry for Node >= 20.6, so the
     // runner never shells out to a bin shim (the repo path has spaces).
+    // detached on POSIX: the suite leads its own process group, so the
+    // tree-kill reaches a sharded suite's grandchildren.
     const child = spawn(process.execPath, ['--import', 'tsx', join('tests', name)], {
       cwd: root,
+      env: SUITE_ENV,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const t0 = Date.now()
@@ -71,7 +124,7 @@ const runOne = (name) =>
 
     const timer = setTimeout(() => {
       onLine(`TIMEOUT after ${SUITE_TIMEOUT_MS / 1000}s`)
-      child.kill()
+      killTree(child)
     }, SUITE_TIMEOUT_MS)
 
     // One child can fire both 'error' and 'close' (a spawn failure does), and
@@ -128,7 +181,7 @@ const pump = () => {
           write(`${elapsed()} FAIL ${name} (exit ${code}) -- aborting the run\n`)
           for (const child of running_children) {
             child.abortKill = true
-            child.kill()
+            killTree(child)
           }
         } else {
           write(`${elapsed()} FAIL ${name} (exit ${code})\n`)

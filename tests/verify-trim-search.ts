@@ -23,10 +23,24 @@
  * exercising its own copy of the code.
  *
  * Run: npm exec -- tsx tests/verify-trim-search.ts
+ *
+ * The case matrix is sharded across worker processes. Each case is an
+ * independent CPU-bound solve (three solves, in fact: the full one, this
+ * file's mirror, and the production half) on its own copy of the decimated
+ * hull, so splitting the loop across children changes nothing about what is
+ * asserted - only the wall time. The parent spawns `KAYAK_SHARD_COUNT`
+ * children (default: up to 3, but only from the cores the 12-worker suite
+ * runner leaves idle, so 1 - the serial path - on a 4-core CI box; set it
+ * explicitly to force a count), streams their output, and merges the tallies into the
+ * same summary and the same exit code. Every assertion, every check label
+ * and the PASS/FAIL wording are identical to the serial version; a child
+ * that dies without reporting its tally fails the suite, as does a case
+ * that no shard ran or that two shards both ran.
  */
 
+import { spawn } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { availableParallelism, homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import {
@@ -230,54 +244,84 @@ const TRIMS_DEG = [-3, -1.5, 0, 1.5, 3]
 let totalCases = 0
 const skipped: string[] = []
 
-for (const spec of HULLS) {
-  let positions: Float32Array | null = null
-  // Every candidate path was absent. If any path was present but unreadable
-  // ("invalid"), the hull fails below regardless of `optional`.
-  let allMissing = true
+/**
+ * Resolve a hull spec to its positions, or the reason it could not be
+ * loaded. "missing" (the file is not there) is tolerated for optional
+ * hulls; "invalid" (present on disk, unreadable, too large, or not an STL)
+ * always fails - a corrupted mesh cannot be waved off as merely absent.
+ */
+function resolveHull(
+  spec: HullSpec,
+): { missing: true } | { invalid: true } | { positions: Float32Array } {
   for (const p of spec.paths) {
     const load = loadHull(p)
-    if ('positions' in load) {
-      positions = load.positions
-      break
-    }
-    if ('invalid' in load) {
-      allMissing = false
-      break
-    }
+    if ('positions' in load) return load
+    if ('invalid' in load) return { invalid: true }
   }
-  if (!positions) {
-    if (allMissing) {
-      console.log(
-        `${spec.label.padEnd(20)} SKIPPED (not found${spec.optional ? ', optional local hull — fine on CI' : ''})`,
-      )
-      if (!spec.optional) skipped.push(spec.label)
-      continue
-    }
-    // Present on disk but unreadable, too large, or not an STL. Fails even
-    // for optional hulls — corruption is not absence.
-    console.log(`${spec.label.padEnd(20)} PRESENT BUT UNREADABLE`)
-    check(`${spec.label} readable as an STL`, false, 'file exists but could not be loaded')
-    continue
+  return { missing: true }
+}
+
+/** What one run over one hull reports back - per process, then merged. */
+interface HullRun {
+  status: 'ok' | 'missing' | 'invalid'
+  tris: number
+  cases: number
+  /**
+   * The case indices this process was responsible for, whether or not each
+   * one produced checks: a case the solve skipped (no waterline, no
+   * convergence) still ran. The parent unions these across shards to prove
+   * every allocated case landed in exactly one child.
+   */
+  allocated: number[]
+  worstDraft: number
+  worstLcb: number
+  worstProdDraft: number
+  worstProdLcb: number
+}
+
+const emptyHullRun = (status: HullRun['status']): HullRun => ({
+  status,
+  tris: 0,
+  cases: 0,
+  allocated: [],
+  worstDraft: 0,
+  worstLcb: 0,
+  worstProdDraft: 0,
+  worstProdLcb: 0,
+})
+
+/**
+ * Run one hull's case matrix - or, when `shard` is not null, only the slice
+ * of it that shard owns. The slice is case index modulo the shard count over
+ * the SAME iteration order every process walks, so the children need no
+ * coordination to agree on who owns which case. Every other line of the body
+ * is the serial version's, unchanged.
+ */
+function runHullCases(spec: HullSpec, shard: number | null, shardCount: number): HullRun {
+  const resolved = resolveHull(spec)
+  if (!('positions' in resolved)) {
+    return emptyHullRun('missing' in resolved ? 'missing' : 'invalid')
   }
 
-  const dm = decimateMesh(positions, DEFAULT_SOLVER_TRIANGLES)
+  const dm = decimateMesh(resolved.positions, DEFAULT_SOLVER_TRIANGLES)
   const bounds = computeBounds(dm)
   const targetLcgX = bounds.max.x - 0.52 * bounds.size.x
   const totalL = volumeBelowPlane(dm, bounds.max.z) / MM3_PER_KG
 
   const label = spec.label
-  let cases = 0
-  let worstDraft = 0
-  let worstLcb = 0
-  let worstProdDraft = 0
-  let worstProdLcb = 0
+  const run = emptyHullRun('ok')
+  run.tris = (dm.length / 9) | 0
 
+  let caseIndex = 0
+  const allocated: number[] = []
   for (const mass of spec.masses) {
     if (mass > totalL * 0.9) continue
     for (const heelDeg of HEELS_DEG) {
       const heelRad = (heelDeg * Math.PI) / 180
       for (const trimDeg of TRIMS_DEG) {
+        const index = caseIndex++
+        if (shard !== null && index % shardCount !== shard) continue
+        allocated.push(index)
         const w = new Float32Array(dm)
         applyPitchY(w, (trimDeg * Math.PI) / 180, targetLcgX, bounds.center.z)
 
@@ -292,8 +336,8 @@ for (const spec of HULLS) {
         const half = searchHalf(w, mass, heelRad)
         const dd = Math.abs(full.draftMm - half.draftMm)
         const dl = Math.abs(full.lcb.x - half.lcb.x)
-        if (dd > worstDraft) worstDraft = dd
-        if (dl > worstLcb) worstLcb = dl
+        if (dd > run.worstDraft) run.worstDraft = dd
+        if (dl > run.worstLcb) run.worstLcb = dl
 
         check(
           `${label} mass=${mass} heel=${heelDeg} trim=${trimDeg} draft`,
@@ -312,57 +356,282 @@ for (const spec of HULLS) {
         const prod = solveDraftLcb(w, mass, heelRad)
         const pd = Math.abs(prod.draftMm - half.draftMm)
         const pl = Math.abs(prod.lcb.x - half.lcb.x)
-        if (pd > worstProdDraft) worstProdDraft = pd
-        if (pl > worstProdLcb) worstProdLcb = pl
+        if (pd > run.worstProdDraft) run.worstProdDraft = pd
+        if (pl > run.worstProdLcb) run.worstProdLcb = pl
         check(
           `${label} mass=${mass} heel=${heelDeg} trim=${trimDeg} production search`,
           pd === 0 && pl === 0,
           `production ${prod.draftMm}/${prod.lcb.x} vs mirror ${half.draftMm}/${half.lcb.x}`,
         )
-        cases++
+        run.cases++
         totalCases++
       }
     }
   }
+  run.allocated = allocated
+  return run
+}
 
-  if (cases === 0) {
+/** The per-hull line, printed once every shard has reported. */
+function reportHull(spec: HullSpec, run: HullRun): void {
+  if (run.cases === 0) {
     if (spec.openSection) {
       console.log(
-        `${label.padEnd(20)} open section (0 L enclosed) — loads OK, cannot float, no cases`,
+        `${spec.label.padEnd(20)} open section (0 L enclosed) — loads OK, cannot float, no cases`,
       )
     } else {
-      console.log(`${label.padEnd(20)} SKIPPED (no valid mass/case)`)
-      check(`${label} produced cases`, false, 'no case ran')
+      console.log(`${spec.label.padEnd(20)} SKIPPED (no valid mass/case)`)
+      check(`${spec.label} produced cases`, false, 'no case ran')
     }
-    continue
+    return
   }
   console.log(
-    `${label.padEnd(20)} ${String((dm.length / 9) | 0).padStart(6)} tris  ${String(cases).padStart(4)} cases  ` +
-      `worst draft ${worstDraft.toExponential(1).padStart(9)}  worst lcb ${worstLcb.toExponential(1).padStart(9)}  ` +
-      `prod-vs-mirror ${worstProdDraft.toExponential(1)} / ${worstProdLcb.toExponential(1)}`,
+    `${spec.label.padEnd(20)} ${String(run.tris).padStart(6)} tris  ${String(run.cases).padStart(4)} cases  ` +
+      `worst draft ${run.worstDraft.toExponential(1).padStart(9)}  worst lcb ${run.worstLcb.toExponential(1).padStart(9)}  ` +
+      `prod-vs-mirror ${run.worstProdDraft.toExponential(1)} / ${run.worstProdLcb.toExponential(1)}`,
   )
 }
 
-// Every required hull must have actually contributed cases, otherwise the
-// test can pass while verifying nothing. Optional local hulls (see
-// KAYAK_LOCAL_HULL_DIR) are skipped without failing when the file is absent —
-// e.g. on CI — but a hull that IS on disk still must produce cases, so its
-// failure is caught above even when optional. Open sections are excluded
-// deliberately — they enclose no volume and cannot float.
-console.log()
-check('every required hull produced cases', skipped.length === 0, `skipped: ${skipped.join(', ')}`)
+/** The machine-readable line every child writes last, before exiting. */
+const TALLY_PREFIX = '__TALLY__ '
 
-console.log(`\n${checks} checks, ${failures} failed, ${totalCases} cases`)
-if (skipped.length) console.log(`skipped hulls: ${skipped.join(', ')}`)
+interface Tally {
+  checks: number
+  failures: number
+  cases: number
+  hulls: HullRun[]
+}
 
-if (failures > 0) {
-  console.log('\nFAIL: the cheap trim search does not reproduce the full solve.')
-  process.exit(1)
+// --- child mode: one shard of the case matrix ------------------------------
+//
+// The parent below spawns this same file with KAYAK_TRIM_SHARD="<i>/<n>".
+// A child runs its slice, prints its own FAIL lines, and reports the tally
+// on stdout as one line the parent parses back.
+
+const shardEnv = process.env.KAYAK_TRIM_SHARD
+if (shardEnv) {
+  const [shardRaw, countRaw] = shardEnv.split('/')
+  const shard = Number(shardRaw)
+  const shardCount = Number(countRaw)
+  const hulls = HULLS.map((spec) => runHullCases(spec, shard, shardCount))
+  const tally: Tally = {
+    checks,
+    failures,
+    cases: hulls.reduce((sum, h) => sum + h.cases, 0),
+    hulls,
+  }
+  // Exit only once the tally has been flushed: exiting immediately after
+  // write() can truncate the line, and the parent reads a truncated tally
+  // as a dead shard. A non-zero exit here is only a hint for whoever reads
+  // the log; the parent re-derives the verdict from the tally.
+  const code = failures > 0 ? 1 : 0
+  process.stdout.write(`${TALLY_PREFIX}${JSON.stringify(tally)}\n`, () => process.exit(code))
 }
-if (totalCases === 0) {
-  console.log('\nFAIL: no cases ran — the test verified nothing.')
-  process.exit(1)
-}
-console.log(
-  '\nPASS: search half is bit-identical to the full solve, and to production, on every case.',
+
+// --- parent mode: shard the case matrix across worker processes ------------
+
+// Shard only into cores the 12-worker suite runner leaves idle: with 30
+// suites the runner keeps 12 (or all of `availableParallelism()`) busy, so
+// its spare cores are what a shard child can actually use. On a 16-core box
+// that is 4 spare cores -> 3 shards; on CI's 4 cores it is none -> 1 (the
+// serial path), where sharding would only split the same cores into more
+// processes and re-load the hull per child. Every child re-loads and
+// re-decimates the hulls, so past 3 the extra children only add prep.
+// KAYAK_SHARD_COUNT overrides.
+const RUNNER_WORKER_CAP = 12
+const SHARD_COUNT = Number(
+  process.env.KAYAK_SHARD_COUNT ??
+    Math.max(1, Math.min(3, availableParallelism() - RUNNER_WORKER_CAP)),
 )
+const selfPath = fileURLToPath(new URL(import.meta.url))
+
+/**
+ * Run one shard child and return its tally, or null if it died before
+ * reporting. Output is streamed through, so a child's FAIL lines appear in
+ * this process's log exactly as the serial version printed them.
+ */
+function spawnShard(shard: number, shardCount: number): Promise<Tally | null> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', selfPath], {
+      cwd: process.cwd(),
+      env: { ...process.env, KAYAK_TRIM_SHARD: `${shard}/${shardCount}` },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let tally: Tally | null = null
+    let pending = ''
+    const onData = (chunk: Buffer) => {
+      pending += chunk.toString()
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.startsWith(TALLY_PREFIX)) {
+          tally = JSON.parse(line.slice(TALLY_PREFIX.length)) as Tally
+        } else {
+          console.log(line)
+        }
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('close', () => {
+      if (pending.length > 0 && !pending.startsWith(TALLY_PREFIX)) console.log(pending)
+      resolve(tally)
+    })
+  })
+}
+
+/** Merge the shards' per-hull runs back into one run per hull. */
+function mergeHullRuns(runs: HullRun[]): HullRun {
+  const merged: HullRun = { ...runs[0] }
+  for (const run of runs.slice(1)) {
+    merged.cases += run.cases
+    merged.worstDraft = Math.max(merged.worstDraft, run.worstDraft)
+    merged.worstLcb = Math.max(merged.worstLcb, run.worstLcb)
+    merged.worstProdDraft = Math.max(merged.worstProdDraft, run.worstProdDraft)
+    merged.worstProdLcb = Math.max(merged.worstProdLcb, run.worstProdLcb)
+  }
+  return merged
+}
+
+function finish(tallies: Tally[], deadShards: number[]): void {
+  let childChecks = 0
+  let childFailures = 0
+  const perHull: HullRun[][] = HULLS.map(() => [])
+  for (const tally of tallies) {
+    childChecks += tally.checks
+    childFailures += tally.failures
+    tally.hulls.forEach((run, i) => {
+      perHull[i]?.push(run)
+    })
+  }
+  HULLS.forEach((spec, i) => {
+    const runs = perHull[i]
+    if (runs === undefined || runs.length === 0) return
+    const first = runs[0]
+    if (first.status !== 'ok') return
+    const merged = mergeHullRuns(runs)
+    totalCases += merged.cases
+    reportHull(spec, merged)
+  })
+
+  if (deadShards.length > 0) {
+    check(
+      'every shard reported its tally',
+      false,
+      `shard(s) died without reporting: ${deadShards.join(', ')}`,
+    )
+  }
+
+  // Every allocated case must have been run by exactly one shard: a hole
+  // means the partition dropped a case - and a dropped case prints no FAIL,
+  // so without this the suite would pass with fewer cases and fewer checks -
+  // while a duplicate means two children ran the same one. The tallies see
+  // both directly. The serial path reports no tallies, so it never runs.
+  if (tallies.length > 0) {
+    const allocatedPerHull: number[][] = HULLS.map(() => [])
+    for (const tally of tallies) {
+      tally.hulls.forEach((run, i) => {
+        allocatedPerHull[i]?.push(...run.allocated)
+      })
+    }
+    const misSharded: string[] = []
+    HULLS.forEach((spec, i) => {
+      const ran = allocatedPerHull[i].slice().sort((a, b) => a - b)
+      if (!ran.every((index, order) => index === order)) misSharded.push(spec.label)
+    })
+    if (misSharded.length > 0) {
+      childFailures++
+      console.log(`  case ran twice or never: ${misSharded.join(', ')}`)
+    }
+  }
+
+  // Every required hull must have actually contributed cases, otherwise the
+  // test can pass while verifying nothing. Optional local hulls (see
+  // KAYAK_LOCAL_HULL_DIR) are skipped without failing when the file is absent
+  // - e.g. on CI - but a hull that IS on disk still must produce cases, so its
+  // failure is caught above even when optional. Open sections are excluded
+  // deliberately - they enclose no volume and cannot float.
+  console.log()
+  check(
+    'every required hull produced cases',
+    skipped.length === 0,
+    `skipped: ${skipped.join(', ')}`,
+  )
+
+  const totalChecks = checks + childChecks
+  const totalFailures = failures + childFailures
+  console.log(`\n${totalChecks} checks, ${totalFailures} failed, ${totalCases} cases`)
+  if (skipped.length) console.log(`skipped hulls: ${skipped.join(', ')}`)
+
+  if (totalFailures > 0) {
+    console.log('\nFAIL: the cheap trim search does not reproduce the full solve.')
+    process.exit(1)
+  }
+  if (totalCases === 0) {
+    console.log('\nFAIL: no cases ran — the test verified nothing.')
+    process.exit(1)
+  }
+  console.log(
+    '\nPASS: search half is bit-identical to the full solve, and to production, on every case.',
+  )
+}
+
+/** The serial path: one process, the whole matrix. Also the fallback. */
+function runSerial(): void {
+  for (const spec of HULLS) {
+    const run = runHullCases(spec, null, 1)
+    if (run.status === 'ok') {
+      reportHull(spec, run)
+      continue
+    }
+    if (run.status === 'missing') {
+      console.log(
+        `${spec.label.padEnd(20)} SKIPPED (not found${spec.optional ? ', optional local hull — fine on CI' : ''})`,
+      )
+      if (!spec.optional) skipped.push(spec.label)
+    } else {
+      // Present on disk but unreadable, too large, or not an STL. Fails even
+      // for optional hulls - corruption is not absence.
+      console.log(`${spec.label.padEnd(20)} PRESENT BUT UNREADABLE`)
+      check(`${spec.label} readable as an STL`, false, 'file exists but could not be loaded')
+    }
+  }
+  finish([], [])
+}
+
+async function main(): Promise<void> {
+  if (SHARD_COUNT <= 1) {
+    runSerial()
+    return
+  }
+
+  // The parent needs each hull's load status for the skip/unreadable lines
+  // and the required-hull guard. Loading is cheap (~100 ms); the decimation
+  // and the cases run in the children.
+  for (const spec of HULLS) {
+    const resolved = resolveHull(spec)
+    if ('positions' in resolved) continue
+    if ('missing' in resolved) {
+      console.log(
+        `${spec.label.padEnd(20)} SKIPPED (not found${spec.optional ? ', optional local hull — fine on CI' : ''})`,
+      )
+      if (!spec.optional) skipped.push(spec.label)
+    } else {
+      console.log(`${spec.label.padEnd(20)} PRESENT BUT UNREADABLE`)
+      check(`${spec.label} readable as an STL`, false, 'file exists but could not be loaded')
+    }
+  }
+
+  const results = await Promise.all(
+    Array.from({ length: SHARD_COUNT }, (_, i) => spawnShard(i, SHARD_COUNT)),
+  )
+  const tallies: Tally[] = []
+  const deadShards: number[] = []
+  results.forEach((tally, i) => {
+    if (tally) tallies.push(tally)
+    else deadShards.push(i)
+  })
+  finish(tallies, deadShards)
+}
+
+void main()
