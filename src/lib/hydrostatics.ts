@@ -493,6 +493,14 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t
 }
 
+/**
+ * Exact integer key for an unordered pair of weld-node ids: a·2^26 + b for
+ * a <= b. Ids are intersection vertices (well under 2^26 even on a huge STL).
+ */
+function pairKey(a: number, b: number): number {
+  return a <= b ? a * 67108864 + b : b * 67108864 + a
+}
+
 export interface ClippedBelow {
   /** Closed solid of the hull below z=h (side/bottom faces + waterplane cap). */
   clipped: Float32Array
@@ -754,15 +762,25 @@ export function clipBelowPlane(positions: Float32Array, h: number): ClippedBelow
 
   if (segX1.length > 0) {
     // Weld endpoints by proximity, dedupe segments, build adjacency.
+    //
+    // Segment/edge pairs are keyed as one exact integer (a·2^26 + b, the same
+    // uniqueness the old "a~b" strings gave, with smaller ids) and the unique
+    // segment endpoints are kept in ordered arrays instead of iterating a
+    // string Set. The insertion/iteration order of unique segments is
+    // unchanged, so the loops and the clipped bytes are identical.
     const weld = new WeldIndex()
-    const seenSeg = new Set<string>()
+    const seenSeg = new Set<number>()
+    const segA: number[] = []
+    const segB: number[] = []
     for (let s = 0; s < segX1.length; s++) {
       const n1 = weld.add(segX1[s], segY1[s])
       const n2 = weld.add(segX2[s], segY2[s])
       if (n1 === n2) continue
-      const canon = n1 <= n2 ? `${n1}~${n2}` : `${n2}~${n1}`
-      if (seenSeg.has(canon)) continue
-      seenSeg.add(canon)
+      const key = pairKey(n1, n2)
+      if (seenSeg.has(key)) continue
+      seenSeg.add(key)
+      segA.push(Math.min(n1, n2))
+      segB.push(Math.max(n1, n2))
       weld.nodes[n1].links.push(n2)
       weld.nodes[n2].links.push(n1)
     }
@@ -773,12 +791,13 @@ export function clipBelowPlane(positions: Float32Array, h: number): ClippedBelow
     const outward = signedVolumeMm3(positions) >= 0
 
     // Walk every unvisited edge into ordered loops.
-    const visited = new Set<string>()
-    const canonOf = (a: number, b: number) => (a <= b ? `${a}~${b}` : `${b}~${a}`)
-    for (const seed of seenSeg) {
+    const visited = new Set<number>()
+    for (let si = 0; si < segA.length; si++) {
+      const sa = segA[si]
+      const sb = segB[si]
+      const seed = pairKey(sa, sb)
       if (visited.has(seed)) continue
       visited.add(seed)
-      const [sa, sb] = seed.split('~').map(Number)
       const loopNodes = [sa, sb]
       let prev = sa
       let cur = sb
@@ -788,13 +807,13 @@ export function clipBelowPlane(positions: Float32Array, h: number): ClippedBelow
         let nxt: number | null = null
         for (const n of nexts) {
           if (n === prev) continue
-          if (!visited.has(canonOf(cur, n))) {
+          if (!visited.has(pairKey(cur, n))) {
             nxt = n
             break
           }
         }
         if (nxt === null) break // open chain / dead end
-        visited.add(canonOf(cur, nxt))
+        visited.add(pairKey(cur, nxt))
         loopNodes.push(nxt)
         prev = cur
         cur = nxt
@@ -887,12 +906,281 @@ export function clipBelowPlane(positions: Float32Array, h: number): ClippedBelow
 
 /**
  * Displaced volume (mm^3) of the hull below the horizontal plane z = h.
- * Thin wrapper over {@link clipBelowPlane} + divergence-theorem volume.
+ *
+ * One-pass divergence-theorem volume, equivalent to
+ * `clipBelowPlane` + `signedVolumeMm3` without materialising the clipped
+ * triangles, welding the contour or walking loops. The draft search calls this
+ * ~45 times per waterline, so avoiding the clip's mesh bookkeeping is what
+ * makes a solve fast; the reported coefficients still come from the full clip
+ * at the final waterline.
+ *
+ * The cap's contribution to the closed solid's signed volume is
+ * `h · Σ cross(p, q)` over the contour boundary segments (the fan around any
+ * centroid telescopes to the boundary sum). `clipBelowPlane` forces each loop
+ * CCW for an outward-positive mesh and CW for an inward one, so the sign is
+ * taken from the mesh's own signed volume. Classification and intersection
+ * arithmetic mirror `clipBelowPlane` exactly; the only difference can occur at
+ * a degenerate cut whose contour fails to close, where the clip discards an
+ * open chain and this still counts its segments. A watertight hull's contour
+ * closes at every ordinary plane, and the final reported volume still comes
+ * from the clip.
  */
 export function volumeBelowPlane(positions: Float32Array, h: number): number {
-  const { clipped } = clipBelowPlane(positions, h)
-  if (clipped.length === 0) return 0
-  return Math.abs(signedVolumeMm3(clipped))
+  let total6 = 0
+  let sum6 = 0
+  let capCross = 0
+  const hPlusEps = h + EPS
+
+  for (let i = 0; i < positions.length; i += 9) {
+    const ax = positions[i]
+    const ay = positions[i + 1]
+    const az = positions[i + 2]
+    const bx = positions[i + 3]
+    const by = positions[i + 4]
+    const bz = positions[i + 5]
+    const cx = positions[i + 6]
+    const cy = positions[i + 7]
+    const cz = positions[i + 8]
+
+    // The divergence term is computed once and fed to both sums: `total6`
+    // reproduces signedVolumeMm3's outward-sign check in this same pass.
+    const term = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+    total6 += term
+
+    const triMin = Math.min(az, bz, cz)
+    const triMax = Math.max(az, bz, cz)
+    // A triangle wholly above the plane contributes nothing to the capped
+    // solid, so skip its plane-crossing math entirely.
+    if (triMin > hPlusEps) continue
+
+    // Same zero-area reject as clipBelowPlane (only below/straddling triangles
+    // can contribute to the solid).
+    const e1x = bx - ax
+    const e1y = by - ay
+    const e1z = bz - az
+    const e2x = cx - ax
+    const e2y = cy - ay
+    const e2z = cz - az
+    const nx = e1y * e2z - e1z * e2y
+    const ny = e1z * e2x - e1x * e2z
+    const nz = e1x * e2y - e1y * e2x
+    if (nx * nx + ny * ny + nz * nz < 1e-18) continue
+
+    // Whole triangle below the plane: its own signed-volume term.
+    if (triMax <= hPlusEps) {
+      sum6 += term
+      continue
+    }
+
+    const da = az - h
+    const db = bz - h
+    const dc = cz - h
+    const aIn = da <= EPS
+    const bIn = db <= EPS
+    const cIn = dc <= EPS
+    const nIn = (aIn ? 1 : 0) + (bIn ? 1 : 0) + (cIn ? 1 : 0)
+    if (nIn === 0) continue
+    if (nIn === 3) {
+      sum6 += term
+      continue
+    }
+
+    // Straddle: emit the same kept triangles clipBelowPlane emits, and collect
+    // the contour segment's 2D cross for the cap term.
+    const vs = CLIP_VERTS
+    vs[0] = ax
+    vs[1] = ay
+    vs[2] = az
+    vs[3] = bx
+    vs[4] = by
+    vs[5] = bz
+    vs[6] = cx
+    vs[7] = cy
+    vs[8] = cz
+    const flags = CLIP_FLAGS
+    flags[0] = aIn
+    flags[1] = bIn
+    flags[2] = cIn
+
+    if (nIn === 1) {
+      const vi = flags[0] ? 0 : flags[1] ? 1 : 2
+      const i3 = vi * 3
+      const n3 = ((vi + 1) % 3) * 3
+      const p3 = ((vi + 2) % 3) * 3
+
+      // ix(vi -> next): intersection with the plane.
+      let dz = vs[n3 + 2] - vs[i3 + 2]
+      let x1: number
+      let y1: number
+      if (Math.abs(dz) < EPS) {
+        x1 = vs[i3]
+        y1 = vs[i3 + 1]
+      } else {
+        const t = (h - vs[i3 + 2]) / dz
+        x1 = vs[i3] + (vs[n3] - vs[i3]) * t
+        y1 = vs[i3 + 1] + (vs[n3 + 1] - vs[i3 + 1]) * t
+      }
+      // ix(vi -> prev): intersection with the plane.
+      dz = vs[p3 + 2] - vs[i3 + 2]
+      let x2: number
+      let y2: number
+      if (Math.abs(dz) < EPS) {
+        x2 = vs[i3]
+        y2 = vs[i3 + 1]
+      } else {
+        const t = (h - vs[i3 + 2]) / dz
+        x2 = vs[i3] + (vs[p3] - vs[i3]) * t
+        y2 = vs[i3 + 1] + (vs[p3 + 1] - vs[i3 + 1]) * t
+      }
+
+      // Triangle (vi, (x1, y1, h), (x2, y2, h)).
+      const vx = vs[i3]
+      const vy = vs[i3 + 1]
+      const vz = vs[i3 + 2]
+      sum6 += vx * (y1 * h - h * y2) + vy * (h * x2 - x1 * h) + vz * (x1 * y2 - y1 * x2)
+
+      if ((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) >= 1e-18) {
+        capCross += x1 * y2 - y1 * x2
+      }
+    } else {
+      const vi = !flags[0] ? 0 : !flags[1] ? 1 : 2
+      const i3 = vi * 3
+      const n3 = ((vi + 1) % 3) * 3
+      const p3 = ((vi + 2) % 3) * 3
+
+      // ix(i -> next) = f
+      let dz = vs[n3 + 2] - vs[i3 + 2]
+      let fx: number
+      let fy: number
+      if (Math.abs(dz) < EPS) {
+        fx = vs[i3]
+        fy = vs[i3 + 1]
+      } else {
+        const t = (h - vs[i3 + 2]) / dz
+        fx = vs[i3] + (vs[n3] - vs[i3]) * t
+        fy = vs[i3 + 1] + (vs[n3 + 1] - vs[i3 + 1]) * t
+      }
+      // ix(prev -> i) = g
+      dz = vs[i3 + 2] - vs[p3 + 2]
+      let gx: number
+      let gy: number
+      if (Math.abs(dz) < EPS) {
+        gx = vs[p3]
+        gy = vs[p3 + 1]
+      } else {
+        const t = (h - vs[p3 + 2]) / dz
+        gx = vs[p3] + (vs[i3] - vs[p3]) * t
+        gy = vs[p3 + 1] + (vs[i3 + 1] - vs[p3 + 1]) * t
+      }
+
+      // Tri 1: (f, next, prev).
+      const nxv = vs[n3]
+      const nyv = vs[n3 + 1]
+      const nzv = vs[n3 + 2]
+      const pxv = vs[p3]
+      const pyv = vs[p3 + 1]
+      const pzv = vs[p3 + 2]
+      sum6 +=
+        fx * (nyv * pzv - nzv * pyv) + fy * (nzv * pxv - nxv * pzv) + h * (nxv * pyv - nyv * pxv)
+      // Tri 2: (f, prev, g).
+      sum6 += fx * (pyv * h - pzv * gy) + fy * (pzv * gx - pxv * h) + h * (pxv * gy - pyv * gx)
+
+      if ((gx - fx) * (gx - fx) + (gy - fy) * (gy - fy) >= 1e-18) {
+        // Oriented g -> f, matching the nIn === 1 case's cut-edge direction
+        // (clipBelowPlane pushes f -> g here but only uses endpoints for its
+        // unordered adjacency walk, so the directions there never have to
+        // agree; the shoelace sum needs every cut edge to run the same way).
+        capCross += gx * fy - gy * fx
+      }
+    }
+  }
+
+  // Closed cap: fan volume of the contour = h/6 * signed area, oriented by the
+  // mesh's own winding. Matches clipBelowPlane's forced CCW/CW cap fan.
+  const outward = total6 >= 0 ? 1 : -1
+  sum6 += h * outward * Math.abs(capCross)
+  return Math.abs(sum6 / 6)
+}
+
+/**
+ * Shared zero-trim waterline search: deck volume, the 10 mm bracket scan and
+ * the 0.05 mm bisection. `findDraft0Trim` and the lean GZ draft solve both call
+ * this exact code so the draft and waterline are bit-identical; callers add
+ * whatever extras they need at the resulting plane.
+ */
+function searchWaterlineZ(
+  workingPositions: Float32Array,
+  targetVolumeMm3: number,
+  minZ: number,
+  maxZ: number,
+): { waterlineZ: number; upperV: number; planesEvaluated: number; atDeck: boolean } {
+  let planesEvaluated = 0
+  const upperH = maxZ
+  const upperV = volumeBelowPlane(workingPositions, upperH)
+  planesEvaluated++
+  if (upperV <= targetVolumeMm3) {
+    return { waterlineZ: upperH, upperV, planesEvaluated, atDeck: true }
+  }
+
+  let lo = minZ
+  let hi = maxZ
+  let waterlineZ = maxZ
+  for (let h = maxZ - 10; h >= minZ; h -= 10) {
+    const v = volumeBelowPlane(workingPositions, h)
+    planesEvaluated++
+    if (v <= targetVolumeMm3) {
+      hi = h + 10
+      lo = h
+      break
+    }
+    waterlineZ = h
+  }
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) / 2
+    const v = volumeBelowPlane(workingPositions, mid)
+    planesEvaluated++
+    if (v < targetVolumeMm3) lo = mid
+    else hi = mid
+    waterlineZ = mid
+    if (hi - lo < 0.05) break
+  }
+  return { waterlineZ, upperV, planesEvaluated, atDeck: false }
+}
+
+/**
+ * Bow/stern stem-tip freeboards at a horizontal waterline (zero trim).
+ * Scans the same vertex order the full solver always used, so the reported
+ * freeboards are unchanged.
+ */
+function tipFreeboards(
+  positions: Float32Array,
+  waterlineZ: number,
+): { bowFreeboardMm: number; sternFreeboardMm: number } {
+  let bowX = -Infinity
+  let sternX = Infinity
+  let bowZ = 0
+  let sternZ = 0
+  for (let i = 0; i < positions.length; i += 9) {
+    for (let v = 0; v < 3; v++) {
+      const vx = i + v * 3
+      const x = positions[vx]
+      const z = positions[vx + 2]
+      if (x > bowX) {
+        bowX = x
+        bowZ = z
+      }
+      if (x < sternX) {
+        sternX = x
+        sternZ = z
+      }
+    }
+  }
+  const waterlineAtBow = waterlineZ - bowX * Math.tan(0)
+  const waterlineAtStern = waterlineZ - sternX * Math.tan(0)
+  return {
+    bowFreeboardMm: bowZ - waterlineAtBow,
+    sternFreeboardMm: sternZ - waterlineAtStern,
+  }
 }
 
 /**
@@ -1121,25 +1409,22 @@ export function findDraft0Trim(
   }
 
   const stepMm = 1
-  let planesEvaluated = 0
-
-  // Volume at the deck plane (h = maxZ) is the total hull volume.
-  const upperH = maxZ
-  const upperV = volumeBelowPlane(workingPositions, upperH)
-  planesEvaluated++
+  const search = searchWaterlineZ(workingPositions, targetVolumeMm3, minZ, maxZ)
+  let planesEvaluated = search.planesEvaluated
+  const { upperV, waterlineZ } = search
 
   // Degenerate case: target equals total volume — floating at the deck edge.
-  if (upperV <= targetVolumeMm3) {
-    const clip = clipBelowPlane(workingPositions, upperH)
+  if (search.atDeck) {
+    const clip = clipBelowPlane(workingPositions, maxZ)
     const { clipped, waterplaneAreaMm2, waterplaneIx } = clip
     const { centroid: lcb } = computeVolumeAndCentroid(clipped)
     const draftMm = maxZ - minZ
-    const LWL = computeWaterlineLengthMm(workingPositions, upperH) || bounds.size.x
-    const BWL = computeWaterlineBeamMm(workingPositions, upperH) || bounds.size.y
+    const LWL = computeWaterlineLengthMm(workingPositions, maxZ) || bounds.size.x
+    const BWL = computeWaterlineBeamMm(workingPositions, maxZ) || bounds.size.y
     const boxVolumeMm3 = LWL * BWL * draftMm
     const Cb = boxVolumeMm3 > 0 ? upperV / boxVolumeMm3 : 0
     // Max submerged section + the rectangle it fits in (station-matched)
-    const maxSection = findMaxSubmergedSection(workingPositions, bounds.min.x, bounds.max.x, upperH)
+    const maxSection = findMaxSubmergedSection(workingPositions, bounds.min.x, bounds.max.x, maxZ)
     const midshipAreaMm2 = maxSection.areaMm2
     const Cp = midshipAreaMm2 > 0 && LWL > 0 ? upperV / (midshipAreaMm2 * LWL) : 0
     // Cm = Am / (beam at that station x depth at that station)
@@ -1154,28 +1439,7 @@ export function findDraft0Trim(
     // Metacentric height: GM = KM - KG (if KG provided)
     const GM = typeof KG === 'number' ? KM - KG : 0
     // Freeboard at bow/stern: find actual bow/stern tip Z from mesh vertices (zero trim)
-    let bowX = -Infinity
-    let sternX = Infinity
-    let bowZ = 0
-    let sternZ = 0
-    for (let i = 0; i < workingPositions.length; i += 9) {
-      for (const vx of [i, i + 3, i + 6]) {
-        const x = workingPositions[vx]
-        const z = workingPositions[vx + 2]
-        if (x > bowX) {
-          bowX = x
-          bowZ = z
-        }
-        if (x < sternX) {
-          sternX = x
-          sternZ = z
-        }
-      }
-    }
-    const waterlineAtBow = maxZ - bowX * Math.tan(0)
-    const waterlineAtStern = maxZ - sternX * Math.tan(0)
-    const bowFreeboardMm = bowZ - waterlineAtBow
-    const sternFreeboardMm = sternZ - waterlineAtStern
+    const { bowFreeboardMm, sternFreeboardMm } = tipFreeboards(workingPositions, maxZ)
     return {
       draftMm,
       waterlineZ: maxZ,
@@ -1206,42 +1470,6 @@ export function findDraft0Trim(
     }
   }
 
-  // Binary search: find waterline Z so volumeBelowPlane(workingPositions, Z) ≈ target.
-  // V(h) decreases monotonically as h drops from maxZ to minZ, so bisection
-  // converges quickly. Bracket phase steps down in 10 mm increments, then bisects.
-  let lo = minZ
-  let hi = upperH
-  let waterlineZ = upperH
-
-  // Bracket: coarse scan to narrow the range to a 10mm window.
-  for (let h = maxZ - 10; h >= minZ; h -= 10) {
-    const v = volumeBelowPlane(workingPositions, h)
-    planesEvaluated++
-    if (v <= targetVolumeMm3) {
-      hi = h + 10 // upper bound (just above the crossing)
-      lo = h // lower bound (just below)
-      break
-    }
-    waterlineZ = h // keep stepping; still above target
-  }
-
-  // Bisect to sub-millimetre precision.
-  // Note: volumeBelowPlane increases with higher Z (more of hull is submerged below plane).
-  // So if v < targetVolume, we need higher Z (lo = mid).
-  // If v > targetVolume, we need lower Z (hi = mid).
-  for (let iter = 0; iter < 16; iter++) {
-    const mid = (lo + hi) / 2
-    const v = volumeBelowPlane(workingPositions, mid)
-    planesEvaluated++
-    if (v < targetVolumeMm3) {
-      lo = mid
-    } else {
-      hi = mid
-    }
-    waterlineZ = mid
-    if (hi - lo < 0.05) break // sub-mm convergence (0.05 mm window)
-  }
-
   // Verification pass: clip exactly at the interpolated waterline so the
   // returned displacement is a measured mesh volume, not the interpolation.
   const clip = clipBelowPlane(workingPositions, waterlineZ)
@@ -1250,8 +1478,7 @@ export function findDraft0Trim(
   planesEvaluated += 1
 
   // Force transverse symmetry: LCB Y = hull centerline
-  const boundsForLcb = computeBounds(workingPositions)
-  lcb.y = boundsForLcb.center.y
+  lcb.y = bounds.center.y
 
   const displacementKg = verifiedVolumeMm3 / mm3PerKg
   const relErr = Math.abs(verifiedVolumeMm3 - targetVolumeMm3) / targetVolumeMm3
@@ -1291,28 +1518,7 @@ export function findDraft0Trim(
   // Metacentric height: GM = KM - KG (if KG provided)
   const GM = typeof KG === 'number' ? KM - KG : 0
   // Freeboard at bow/stern: find actual bow/stern tip Z from mesh vertices (zero trim)
-  let bowX = -Infinity
-  let sternX = Infinity
-  let bowZ = 0
-  let sternZ = 0
-  for (let i = 0; i < workingPositions.length; i += 9) {
-    for (const vx of [i, i + 3, i + 6]) {
-      const x = workingPositions[vx]
-      const z = workingPositions[vx + 2]
-      if (x > bowX) {
-        bowX = x
-        bowZ = z
-      }
-      if (x < sternX) {
-        sternX = x
-        sternZ = z
-      }
-    }
-  }
-  const waterlineAtBow = waterlineZ - bowX * Math.tan(0)
-  const waterlineAtStern = waterlineZ - sternX * Math.tan(0)
-  const bowFreeboardMm = bowZ - waterlineAtBow
-  const sternFreeboardMm = sternZ - waterlineAtStern
+  const { bowFreeboardMm, sternFreeboardMm } = tipFreeboards(workingPositions, waterlineZ)
   return {
     draftMm,
     waterlineZ,
@@ -1369,6 +1575,52 @@ export function findDraft0Trim(
  * @param heelAnglesDeg  Angles to sample; defaults to {@link DEFAULT_GZ_HEEL_ANGLES_DEG}.
  */
 /**
+ * Lean draft solve for a GZ angle. `gzPointAt` only consumes the draft and the
+ * stem-tip freeboards; computing the full coefficient set (notably the 51-
+ * station midship section) and verifying the clip at the waterline is dead
+ * work there, and at 10+ GZ angles it was the majority of the curve's cost.
+ * It shares `searchWaterlineZ` and `tipFreeboards` with `findDraft0Trim`, so
+ * the reported numbers are bit-identical.
+ */
+function solveLeanGzDraft(
+  positions: Float32Array,
+  targetKg: number,
+  mm3PerKg: number,
+): {
+  draftMm: number
+  waterlineZ: number
+  bowFreeboardMm: number
+  sternFreeboardMm: number
+} {
+  if (positions.length === 0) throw new Error('findDraft0Trim: empty mesh')
+  if (!Number.isFinite(targetKg) || targetKg <= 0) {
+    throw new Error(`findDraft0Trim: target_kg must be > 0 (got ${targetKg})`)
+  }
+  const bounds = computeBounds(positions)
+  const minZ = bounds.min.z
+  const maxZ = bounds.max.z
+  const targetVolumeMm3 = targetKg * mm3PerKg
+  const totalVolumeMm3 = Math.abs(signedVolumeMm3(positions))
+  if (targetVolumeMm3 > totalVolumeMm3) {
+    throw new Error(
+      `findDraft0Trim: target ${(targetVolumeMm3 / 1_000_000).toFixed(1)} L exceeds ` +
+        `hull volume ${(totalVolumeMm3 / 1_000_000).toFixed(1)} L — hull would sink`,
+    )
+  }
+  const search = searchWaterlineZ(positions, targetVolumeMm3, minZ, maxZ)
+  const waterlineZ = search.waterlineZ
+  const { bowFreeboardMm, sternFreeboardMm } = tipFreeboards(positions, waterlineZ)
+  // Match findDraft0Trim's returned precision exactly: the GZ point used to
+  // read the min of these two 0.1-mm-rounded numbers.
+  return {
+    draftMm: waterlineZ - minZ,
+    waterlineZ,
+    bowFreeboardMm: Number(bowFreeboardMm.toFixed(1)),
+    sternFreeboardMm: Number(sternFreeboardMm.toFixed(1)),
+  }
+}
+
+/**
  * One GZ-curve point, extracted from {@link compute_gz_curve_geometric} so both
  * the serial curve and the fleet's per-angle jobs run the SAME arithmetic. The
  * frame carries the mesh plus the four scalars the body needs; a worker
@@ -1383,7 +1635,7 @@ export function gzPointAt(frame: GzAngleFrame, deg: number): GZPoint {
     // anchor of the deck-edge immersion interpolation in `solveTrim`, and
     // without it the first interpolation step has nothing to interpolate
     // from. One draft solve per curve is the price of that anchor.
-    const r = findDraft0Trim(frame.positions, frame.targetKg, frame.kgMm, 0, frame.mm3PerKg)
+    const r = solveLeanGzDraft(frame.positions, frame.targetKg, frame.mm3PerKg)
     return {
       heelDeg: deg,
       GZ: 0,
@@ -1400,7 +1652,7 @@ export function gzPointAt(frame: GzAngleFrame, deg: number): GZPoint {
 
   // Sink to the SAME displacement as the parent solve. findDraft0Trim owns
   // heel, so it is called with heelRad = 0 on an already-heeled mesh.
-  const r = findDraft0Trim(heeled, frame.targetKg, frame.kgMm, 0, frame.mm3PerKg)
+  const r = solveLeanGzDraft(heeled, frame.targetKg, frame.mm3PerKg)
 
   // Re-clip for the immersed centroid. findDraft0Trim forces lcb.y onto the
   // centreline, which is right for reporting LCB but destroys the very
@@ -1650,8 +1902,43 @@ export interface PreparedSolveMesh {
   original: Float32Array
 }
 
+interface PreparedSolveMeshEntry {
+  fingerprint: number
+  solveMesh: Float32Array
+}
+
+// A QEM decimation of the full STL is the expensive setup step, and callers
+// often solve the same uploaded mesh at different loads/angles. Cache the
+// decimated result weakly by the input array, keyed by a content fingerprint so
+// an in-place edit (a new orientation, a rescale, a test mutation) cannot reuse
+// a stale solve mesh.
+const preparedSolveMeshCache = new WeakMap<Float32Array, PreparedSolveMeshEntry>()
+
+function meshFingerprint(positions: Float32Array): number {
+  const words = new Uint32Array(positions.buffer, positions.byteOffset, positions.length)
+  let hash = 2166136261 >>> 0
+  hash = Math.imul(hash ^ positions.length, 16777619) >>> 0
+  for (let i = 0; i < words.length; i++) {
+    hash = Math.imul(hash ^ words[i], 16777619) >>> 0
+  }
+  return hash
+}
+
 /** Decimate for the solver, falling back to the original on an unusable result. */
 export function prepareSolveMesh(positions: Float32Array): PreparedSolveMesh {
+  // Already at or below the solver target: decimateMesh returns the input
+  // unchanged, so both branches below would pick the same array. Skip the
+  // watertight/quality scan on every solve that is handed a prepared mesh.
+  if (positions.length / 9 <= DEFAULT_SOLVER_TRIANGLES) {
+    return { solveMesh: positions, original: positions }
+  }
+
+  const fingerprint = meshFingerprint(positions)
+  const cached = preparedSolveMeshCache.get(positions)
+  if (cached && cached.fingerprint === fingerprint) {
+    return { solveMesh: cached.solveMesh, original: positions }
+  }
+
   // Decimate once for the entire trim sweep — keeps solver fast.
   //
   // `decimateMesh` is a QEM edge-collapse (see geometry.ts): it keeps the mesh
@@ -1671,6 +1958,8 @@ export function prepareSolveMesh(positions: Float32Array): PreparedSolveMesh {
       `solveTrim: decimation produced an unusable mesh; ` +
         `solving on the original ${(positions.length / 9) | 0} triangles instead.`,
     )
+  } else {
+    preparedSolveMeshCache.set(positions, { fingerprint, solveMesh })
   }
   return { solveMesh, original: positions }
 }
@@ -1781,7 +2070,8 @@ export function prepareSolveContext(
   let maxX = -Infinity
   let minX = Infinity
   for (let i = 0; i < original.length; i += 9) {
-    for (const vx of [i, i + 3, i + 6]) {
+    for (let v = 0; v < 3; v++) {
+      const vx = i + v * 3
       const x = original[vx]
       const z = original[vx + 2]
       if (x > maxX) {

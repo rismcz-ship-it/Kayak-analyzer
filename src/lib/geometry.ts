@@ -574,144 +574,142 @@ export function computeSectionAreaMm2(positions: Float32Array, xCut: number): nu
  * @param h Waterline height (absolute Z in mesh coordinates)
  * @returns Submerged cross-section area in mm², or 0 when the plane misses
  */
+/**
+ * Oriented (Y,Z) segment where one triangle crosses the plane X = xCut, or
+ * false when it does not straddle. The segment orientation is fixed by the
+ * triangle's outward normal (n x e_x), so every triangle around a closed hull
+ * contributes to the same contour direction and the area can be summed edge by
+ * edge with Green's theorem - no contour graph, loop walk or angle sort needed.
+ */
+function sectionSegment(
+  xCut: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  out: Float64Array,
+): boolean {
+  const fa = ax - xCut
+  const fb = bx - xCut
+  const fc = cx - xCut
+  const aNeg = fa <= 0
+  const bNeg = fb <= 0
+  const cNeg = fc <= 0
+  if (aNeg === bNeg && bNeg === cNeg) return false
+
+  let n = 0
+  let y0 = 0
+  let z0 = 0
+  let y1 = 0
+  let z1 = 0
+  if (aNeg !== bNeg) {
+    const t = fa / (fa - fb)
+    y0 = ay + t * (by - ay)
+    z0 = az + t * (bz - az)
+    n++
+  }
+  if (bNeg !== cNeg) {
+    const t = fb / (fb - fc)
+    const y = by + t * (cy - by)
+    const z = bz + t * (cz - bz)
+    if (n === 0) {
+      y0 = y
+      z0 = z
+    } else {
+      y1 = y
+      z1 = z
+    }
+    n++
+  }
+  if (cNeg !== aNeg) {
+    const t = fc / (fc - fa)
+    const y = cy + t * (ay - cy)
+    const z = cz + t * (az - cz)
+    if (n === 0) {
+      y0 = y
+      z0 = z
+    } else if (n === 1) {
+      y1 = y
+      z1 = z
+    }
+    n++
+  }
+  if (n !== 2) return false
+
+  // n x e_x = (0, nz, -ny) gives the in-plane segment direction.
+  const e1x = bx - ax
+  const e1y = by - ay
+  const e1z = bz - az
+  const e2x = cx - ax
+  const e2y = cy - ay
+  const e2z = cz - az
+  const ny = e1z * e2x - e1x * e2z
+  const nz = e1x * e2y - e1y * e2x
+  if ((y1 - y0) * nz - (z1 - z0) * ny < 0) {
+    const ty = y0
+    const tz = z0
+    y0 = y1
+    z0 = z1
+    y1 = ty
+    z1 = tz
+  }
+  out[0] = y0
+  out[1] = z0
+  out[2] = y1
+  out[3] = z1
+  return true
+}
+
+/** Signed line integral of y dz along a segment clipped to z <= h. */
+function clippedIntegral(y0: number, z0: number, y1: number, z1: number, h: number): number {
+  if (z0 <= h) {
+    if (z1 <= h) return 0.5 * (y0 + y1) * (z1 - z0)
+    const t = (h - z0) / (z1 - z0)
+    const yh = y0 + t * (y1 - y0)
+    return 0.5 * (y0 + yh) * (h - z0)
+  }
+  if (z1 <= h) {
+    const t = (h - z0) / (z1 - z0)
+    const yh = y0 + t * (y1 - y0)
+    return 0.5 * (yh + y1) * (z1 - h)
+  }
+  return 0
+}
+
 export function computeSubmergedSectionAreaMm2(
   positions: Float32Array,
   xCut: number,
   h: number,
 ): number {
-  // --- pass 1: build the section contour graph in (Y, Z) ---
-  const coordOf = new Map<string, [number, number]>()
-  const adj = new Map<string, string[]>()
-  const QUANT = 1000
-
-  const keyOf = (y: number, z: number) => `${Math.round(y * QUANT)}|${Math.round(z * QUANT)}`
-
-  const link = (a: string, b: string) => {
-    if (a === b) return
-    const la = adj.get(a)
-    if (la) {
-      if (!la.includes(b)) la.push(b)
-    } else {
-      adj.set(a, [b])
-    }
-    const lb = adj.get(b)
-    if (lb) {
-      if (!lb.includes(a)) lb.push(a)
-    } else {
-      adj.set(b, [a])
-    }
-  }
-
+  const seg = new Float64Array(4)
+  let integral = 0
   for (let i = 0; i < positions.length; i += 9) {
-    const vx = [positions[i], positions[i + 3], positions[i + 6]]
-    const vy = [positions[i + 1], positions[i + 4], positions[i + 7]]
-    const vz = [positions[i + 2], positions[i + 5], positions[i + 8]]
-
-    const here: string[] = []
-    for (let e = 0; e < 3; e++) {
-      const a = e
-      const c = (e + 1) % 3
-      const fa = vx[a] - xCut
-      const fc = vx[c] - xCut
-      const faNeg = fa <= 0
-      const fcNeg = fc <= 0
-      if (faNeg === fcNeg) continue
-      const t = fa / (fa - fc)
-      const y = vy[a] + t * (vy[c] - vy[a])
-      const z = vz[a] + t * (vz[c] - vz[a])
-      const k = keyOf(y, z)
-      if (!coordOf.has(k)) coordOf.set(k, [y, z])
-      if (!here.includes(k)) here.push(k)
-    }
-    // A triangle cut by the plane contributes a segment between its two
-    // crossing points; that segment is an edge of the section contour.
-    if (here.length === 2) link(here[0], here[1])
-  }
-
-  // --- pass 2: walk the graph into loops, clip each to z <= h, integrate ---
-  const visitedEdge = new Set<string>()
-  const canon = (a: string, b: string) => (a <= b ? `${a}~${b}` : `${b}~${a}`)
-  // Every key walked here was inserted into coordOf in pass 1, so a cache miss
-  // means an invariant bug. Fail loudly instead of force-casting on lookup.
-  const coordsOf = (k: string): [number, number] => {
-    const c = coordOf.get(k)
-    if (!c) throw new Error(`section contour invariant broken: unknown vertex key ${k}`)
-    return c
-  }
-  let total = 0
-
-  for (const seed of adj.keys()) {
-    const seedNeighbours = adj.get(seed) ?? []
-    if (seedNeighbours.length === 0) continue
-
-    for (const first of seedNeighbours) {
-      if (visitedEdge.has(canon(seed, first))) continue
-
-      // Trace one loop from seed through first.
-      const loop: [number, number][] = []
-      let prev = seed
-      let cur = first
-      loop.push(coordsOf(seed))
-      loop.push(coordsOf(cur))
-      visitedEdge.add(canon(seed, cur))
-
-      for (let guard = 0; guard < coordOf.size + 2; guard++) {
-        if (cur === seed) break
-        const nexts = (adj.get(cur) ?? []).filter((n) => {
-          if (n === prev) return false
-          if (n === seed) return false
-          return !visitedEdge.has(canon(cur, n))
-        })
-        if (nexts.length === 0) break
-        const n = nexts[0]
-        visitedEdge.add(canon(cur, n))
-        prev = cur
-        cur = n
-        loop.push(coordsOf(cur))
-      }
-      if (loop.length < 3) continue
-
-      // Clip the loop polygon to z <= h (Sutherland-Hodgman, one half-plane).
-      const clipped: [number, number][] = []
-      const EPS = 1e-7
-      for (let k = 0; k < loop.length; k++) {
-        const p = loop[k]
-        const q = loop[(k + 1) % loop.length]
-        const pIn = p[1] <= h + EPS
-        const qIn = q[1] <= h + EPS
-        if (pIn) clipped.push(p)
-        if (pIn !== qIn) {
-          const t = (h - p[1]) / (q[1] - p[1])
-          clipped.push([p[0] + t * (q[0] - p[0]), h])
-        }
-      }
-      if (clipped.length < 3) continue
-
-      // Shoelace about the clipped polygon's own centroid.
-      let meanY = 0
-      let meanZ = 0
-      for (const q of clipped) {
-        meanY += q[0]
-        meanZ += q[1]
-      }
-      meanY /= clipped.length
-      meanZ /= clipped.length
-
-      const ordered = [...clipped].sort(
-        (p, q) => Math.atan2(p[1] - meanZ, p[0] - meanY) - Math.atan2(q[1] - meanZ, q[0] - meanY),
+    if (
+      !sectionSegment(
+        xCut,
+        positions[i],
+        positions[i + 1],
+        positions[i + 2],
+        positions[i + 3],
+        positions[i + 4],
+        positions[i + 5],
+        positions[i + 6],
+        positions[i + 7],
+        positions[i + 8],
+        seg,
       )
-
-      let area2 = 0
-      for (let k = 0; k < ordered.length; k++) {
-        const p = ordered[k]
-        const q = ordered[(k + 1) % ordered.length]
-        area2 += (p[0] - meanY) * (q[1] - meanZ) - (q[0] - meanY) * (p[1] - meanZ)
-      }
-      total += Math.abs(area2 / 2)
+    ) {
+      continue
     }
+    integral += clippedIntegral(seg[0], seg[1], seg[2], seg[3], h)
   }
-
-  return total
+  // The horizontal closure along z = h has dz = 0, so it adds nothing.
+  return Math.abs(integral)
 }
 
 /**
@@ -731,19 +729,45 @@ export function computeWaterlineBeamMm(positions: Float32Array, h: number): numb
   let found = false
 
   for (let i = 0; i < positions.length; i += 9) {
-    const vz = [positions[i + 2], positions[i + 5], positions[i + 8]]
-    const vy = [positions[i + 1], positions[i + 4], positions[i + 7]]
+    const ay = positions[i + 1]
+    const az = positions[i + 2]
+    const by = positions[i + 4]
+    const bz = positions[i + 5]
+    const cy = positions[i + 7]
+    const cz = positions[i + 8]
+
+    // Only triangles straddling the waterline have a crossing edge.
+    const aNeg = az <= h
+    const bNeg = bz <= h
+    const cNeg = cz <= h
+    if (aNeg === bNeg && bNeg === cNeg) continue
 
     for (let e = 0; e < 3; e++) {
-      const a = e
-      const c = (e + 1) % 3
-      const fa = vz[a] - h
-      const fc = vz[c] - h
-      const faNeg = fa <= 0
-      const fcNeg = fc <= 0
-      if (faNeg === fcNeg) continue
+      let ya: number
+      let za: number
+      let yc: number
+      let zc: number
+      if (e === 0) {
+        ya = ay
+        za = az
+        yc = by
+        zc = bz
+      } else if (e === 1) {
+        ya = by
+        za = bz
+        yc = cy
+        zc = cz
+      } else {
+        ya = cy
+        za = cz
+        yc = ay
+        zc = az
+      }
+      const fa = za - h
+      const fc = zc - h
+      if (fa <= 0 === fc <= 0) continue
       const t = fa / (fa - fc)
-      const y = vy[a] + t * (vy[c] - vy[a])
+      const y = ya + t * (yc - ya)
       found = true
       if (y < minY) minY = y
       if (y > maxY) maxY = y
@@ -771,19 +795,45 @@ export function computeWaterlineLengthMm(positions: Float32Array, h: number): nu
   let found = false
 
   for (let i = 0; i < positions.length; i += 9) {
-    const vz = [positions[i + 2], positions[i + 5], positions[i + 8]]
-    const vx = [positions[i], positions[i + 3], positions[i + 6]]
+    const ax = positions[i]
+    const az = positions[i + 2]
+    const bx = positions[i + 3]
+    const bz = positions[i + 5]
+    const cx = positions[i + 6]
+    const cz = positions[i + 8]
+
+    // Only triangles straddling the waterline have a crossing edge.
+    const aNeg = az <= h
+    const bNeg = bz <= h
+    const cNeg = cz <= h
+    if (aNeg === bNeg && bNeg === cNeg) continue
 
     for (let e = 0; e < 3; e++) {
-      const a = e
-      const c = (e + 1) % 3
-      const fa = vz[a] - h
-      const fc = vz[c] - h
-      const faNeg = fa <= 0
-      const fcNeg = fc <= 0
-      if (faNeg === fcNeg) continue
+      let xa: number
+      let za: number
+      let xc: number
+      let zc: number
+      if (e === 0) {
+        xa = ax
+        za = az
+        xc = bx
+        zc = bz
+      } else if (e === 1) {
+        xa = bx
+        za = bz
+        xc = cx
+        zc = cz
+      } else {
+        xa = cx
+        za = cz
+        xc = ax
+        zc = az
+      }
+      const fa = za - h
+      const fc = zc - h
+      if (fa <= 0 === fc <= 0) continue
       const t = fa / (fa - fc)
-      const x = vx[a] + t * (vx[c] - vx[a])
+      const x = xa + t * (xc - xa)
       found = true
       if (x < minX) minX = x
       if (x > maxX) maxX = x
@@ -816,46 +866,107 @@ export function findMaxSubmergedSection(
   h: number,
   numSamples: number = 50,
 ): { areaMm2: number; beamMm: number; depthMm: number; x: number } {
-  let best = { areaMm2: 0, beamMm: 0, depthMm: 0, x: minX }
+  // One pass over the triangles feeds every station: each triangle only
+  // crosses the stations inside its own X range, feeding each one's line
+  // integral and clipped Y/Z extents directly (see sectionSegment). No contour
+  // graph, loop walk or angle sort is built.
+  const stationCount = numSamples + 1
+  const xs = new Float64Array(stationCount)
+  for (let i = 0; i < stationCount; i++) {
+    xs[i] = minX + (maxX - minX) * (i / numSamples)
+  }
+  const integrals = new Float64Array(stationCount)
+  const minYs = new Float64Array(stationCount).fill(Infinity)
+  const maxYs = new Float64Array(stationCount).fill(-Infinity)
+  const minZs = new Float64Array(stationCount).fill(Infinity)
 
-  for (let i = 0; i <= numSamples; i++) {
-    const x = minX + (maxX - minX) * (i / numSamples)
-    const area = computeSubmergedSectionAreaMm2(positions, x, h)
-    if (area <= best.areaMm2) continue
-
-    let minY = Infinity
-    let maxY = -Infinity
-    let minZ = Infinity
-    for (let k = 0; k < positions.length; k += 9) {
-      const vx = [positions[k], positions[k + 3], positions[k + 6]]
-      const vy = [positions[k + 1], positions[k + 4], positions[k + 7]]
-      const vz = [positions[k + 2], positions[k + 5], positions[k + 8]]
-      for (let e = 0; e < 3; e++) {
-        const a = e
-        const c = (e + 1) % 3
-        const fa = vx[a] - x
-        const fc = vx[c] - x
-        const faNeg = fa <= 0
-        const fcNeg = fc <= 0
-        if (faNeg === fcNeg) continue
-        const t = fa / (fa - fc)
-        const y = vy[a] + t * (vy[c] - vy[a])
-        const z = vz[a] + t * (vz[c] - vz[a])
-        if (z > h) continue
-        if (y < minY) minY = y
-        if (y > maxY) maxY = y
-        if (z < minZ) minZ = z
-      }
+  // First station with xs[i] >= value.
+  const lowerBound = (value: number): number => {
+    let lo = 0
+    let hi = stationCount
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (xs[mid] < value) lo = mid + 1
+      else hi = mid
     }
+    return lo
+  }
 
-    best = {
-      areaMm2: area,
-      beamMm: maxY - minY,
-      depthMm: h - minZ,
-      x,
+  const seg = new Float64Array(4)
+  for (let i = 0; i < positions.length; i += 9) {
+    const ax = positions[i]
+    const ay = positions[i + 1]
+    const az = positions[i + 2]
+    const bx = positions[i + 3]
+    const by = positions[i + 4]
+    const bz = positions[i + 5]
+    const cx = positions[i + 6]
+    const cy = positions[i + 7]
+    const cz = positions[i + 8]
+    const tmin = Math.min(ax, bx, cx)
+    const tmax = Math.max(ax, bx, cx)
+    // A triangle straddles station x when tmin <= x < tmax.
+    const lo = lowerBound(tmin)
+    const hi = lowerBound(tmax) - 1
+    if (lo > hi) continue
+    for (let k = lo; k <= hi; k++) {
+      if (!sectionSegment(xs[k], ax, ay, az, bx, by, bz, cx, cy, cz, seg)) continue
+      const y0 = seg[0]
+      const z0 = seg[1]
+      const y1 = seg[2]
+      const z1 = seg[3]
+      let ey0: number
+      let ez0: number
+      let ey1: number
+      let ez1: number
+      if (z0 <= h) {
+        if (z1 <= h) {
+          integrals[k] += 0.5 * (y0 + y1) * (z1 - z0)
+          ey0 = y0
+          ez0 = z0
+          ey1 = y1
+          ez1 = z1
+        } else {
+          const t = (h - z0) / (z1 - z0)
+          const yh = y0 + t * (y1 - y0)
+          integrals[k] += 0.5 * (y0 + yh) * (h - z0)
+          ey0 = y0
+          ez0 = z0
+          ey1 = yh
+          ez1 = h
+        }
+      } else if (z1 <= h) {
+        const t = (h - z0) / (z1 - z0)
+        const yh = y0 + t * (y1 - y0)
+        integrals[k] += 0.5 * (yh + y1) * (z1 - h)
+        ey0 = yh
+        ez0 = h
+        ey1 = y1
+        ez1 = z1
+      } else {
+        continue
+      }
+      if (ey0 < minYs[k]) minYs[k] = ey0
+      if (ey1 < minYs[k]) minYs[k] = ey1
+      if (ey0 > maxYs[k]) maxYs[k] = ey0
+      if (ey1 > maxYs[k]) maxYs[k] = ey1
+      if (ez0 < minZs[k]) minZs[k] = ez0
+      if (ez1 < minZs[k]) minZs[k] = ez1
     }
   }
 
+  let best = { areaMm2: 0, beamMm: 0, depthMm: 0, x: minX }
+  let bestIndex = -1
+  for (let i = 0; i < stationCount; i++) {
+    const area = Math.abs(integrals[i])
+    if (area > best.areaMm2) {
+      best = { areaMm2: area, beamMm: 0, depthMm: 0, x: xs[i] }
+      bestIndex = i
+    }
+  }
+  if (bestIndex < 0) return best
+  best.beamMm = maxYs[bestIndex] - minYs[bestIndex]
+  best.depthMm = h - minZs[bestIndex]
   return best
 }
 
@@ -1002,58 +1113,95 @@ interface WeldedMesh {
  * thousand entries per call on the real hull.
  */
 class CollapseHeap {
-  private cost: number[] = []
-  private a: number[] = []
-  private b: number[] = []
+  private cost: Float64Array
+  private a: Int32Array
+  private b: Int32Array
+  private len = 0
+  topCost = 0
+  topU = 0
+  topV = 0
+
+  constructor(initialCapacity: number) {
+    let cap = 16
+    while (cap < initialCapacity) cap <<= 1
+    this.cost = new Float64Array(cap)
+    this.a = new Int32Array(cap)
+    this.b = new Int32Array(cap)
+  }
 
   get size(): number {
-    return this.cost.length
+    return this.len
+  }
+
+  private grow(): void {
+    const cap = this.cost.length * 2
+    const cost = new Float64Array(cap)
+    const a = new Int32Array(cap)
+    const b = new Int32Array(cap)
+    cost.set(this.cost.subarray(0, this.len))
+    a.set(this.a.subarray(0, this.len))
+    b.set(this.b.subarray(0, this.len))
+    this.cost = cost
+    this.a = a
+    this.b = b
   }
 
   push(c: number, u: number, v: number): void {
+    if (this.len === this.cost.length) this.grow()
     const cost = this.cost
     const a = this.a
     const b = this.b
-    let i = cost.length
-    cost.push(c)
-    a.push(u)
-    b.push(v)
+    let i = this.len++
+    cost[i] = c
+    a[i] = u
+    b[i] = v
     while (i > 0) {
       const parent = (i - 1) >> 1
       if (cost[parent] <= cost[i]) break
-      ;[cost[parent], cost[i]] = [cost[i], cost[parent]]
-      ;[a[parent], a[i]] = [a[i], a[parent]]
-      ;[b[parent], b[i]] = [b[i], b[parent]]
+      const tc = cost[parent]
+      cost[parent] = cost[i]
+      cost[i] = tc
+      const ta = a[parent]
+      a[parent] = a[i]
+      a[i] = ta
+      const tb = b[parent]
+      b[parent] = b[i]
+      b[i] = tb
       i = parent
     }
   }
 
-  pop(): { cost: number; u: number; v: number } {
+  /** Pop the cheapest entry into topCost/topU/topV (fields, not an object). */
+  pop(): void {
     const cost = this.cost
     const a = this.a
     const b = this.b
-    const top = { cost: cost[0], u: a[0], v: b[0] }
-    const last = cost.length - 1
+    this.topCost = cost[0]
+    this.topU = a[0]
+    this.topV = b[0]
+    const last = --this.len
     cost[0] = cost[last]
     a[0] = a[last]
     b[0] = b[last]
-    cost.pop()
-    a.pop()
-    b.pop()
     let i = 0
     for (;;) {
       const l = 2 * i + 1
       const r = l + 1
       let smallest = i
-      if (l < cost.length && cost[l] < cost[smallest]) smallest = l
-      if (r < cost.length && cost[r] < cost[smallest]) smallest = r
+      if (l < this.len && cost[l] < cost[smallest]) smallest = l
+      if (r < this.len && cost[r] < cost[smallest]) smallest = r
       if (smallest === i) break
-      ;[cost[smallest], cost[i]] = [cost[i], cost[smallest]]
-      ;[a[smallest], a[i]] = [a[i], a[smallest]]
-      ;[b[smallest], b[i]] = [b[i], b[smallest]]
+      const tc = cost[smallest]
+      cost[smallest] = cost[i]
+      cost[i] = tc
+      const ta = a[smallest]
+      a[smallest] = a[i]
+      a[i] = ta
+      const tb = b[smallest]
+      b[smallest] = b[i]
+      b[i] = tb
       i = smallest
     }
-    return top
   }
 }
 
@@ -1070,9 +1218,21 @@ class CollapseHeap {
  */
 function weldVertices(positions: Float32Array): WeldedMesh {
   const QUANT = 1000
-  const seen = new Map<string, number>()
+  const occurrences = positions.length / 3
+  const triCount = positions.length / 9
+  // Open-addressed exact hash table over the quantised coordinate triple.
+  // Same key definition as the previous string map (Math.round(x * 1000) per
+  // axis, exactly equal on all three), so vertex ids and order are identical;
+  // it just avoids building/allocating ~120k template strings per decimation.
+  let cap = 16
+  while (cap < occurrences * 2) cap <<= 1
+  const mask = cap - 1
+  const keyX = new Float64Array(cap)
+  const keyY = new Float64Array(cap)
+  const keyZ = new Float64Array(cap)
+  const slotId = new Int32Array(cap).fill(-1)
   const coords: number[] = []
-  const indices = new Uint32Array((positions.length / 9) * 3)
+  const indices = new Uint32Array(occurrences)
   let next = 0
 
   for (let i = 0; i < positions.length; i += 9) {
@@ -1081,11 +1241,24 @@ function weldVertices(positions: Float32Array): WeldedMesh {
       const x = positions[o]
       const y = positions[o + 1]
       const z = positions[o + 2]
-      const key = `${Math.round(x * QUANT)}|${Math.round(y * QUANT)}|${Math.round(z * QUANT)}`
-      let idx = seen.get(key)
-      if (idx === undefined) {
+      const qx = Math.round(x * QUANT)
+      const qy = Math.round(y * QUANT)
+      const qz = Math.round(z * QUANT)
+      let h =
+        Math.imul(qx | 0, 73856093) ^ Math.imul(qy | 0, 19349663) ^ Math.imul(qz | 0, 83492791)
+      h = (h ^ (h >>> 16)) & mask
+      let idx = slotId[h]
+      while (idx !== -1) {
+        if (keyX[h] === qx && keyY[h] === qy && keyZ[h] === qz) break
+        h = (h + 1) & mask
+        idx = slotId[h]
+      }
+      if (idx === -1) {
         idx = next++
-        seen.set(key, idx)
+        keyX[h] = qx
+        keyY[h] = qy
+        keyZ[h] = qz
+        slotId[h] = idx
         coords.push(x, y, z)
       }
       indices[i / 3 + c] = idx
@@ -1096,7 +1269,7 @@ function weldVertices(positions: Float32Array): WeldedMesh {
     vertices: Float64Array.from(coords),
     indices,
     vertexCount: next,
-    triangleCount: positions.length / 9,
+    triangleCount: triCount,
   }
 }
 
@@ -1137,21 +1310,44 @@ function countDegenerate(positions: Float32Array): number {
  */
 function isTwoManifold(welded: WeldedMesh): boolean {
   const { indices, triangleCount } = welded
-  const counts = new Map<number, number>()
   // Pack the edge as a single number: vertices are < 2^21 in practice, so
   // min * 2^21 + max fits comfortably in a double's exact integer range.
+  // An open-addressed table instead of Map<number, number>: same counts, no
+  // per-edge boxing; counts saturate at 3 since anything above 2 fails alike.
   const SHIFT = 2097152
+  let cap = 16
+  while (cap < triangleCount * 6) cap <<= 1
+  const mask = cap - 1
+  const keys = new Float64Array(cap).fill(-1)
+  const counts = new Uint8Array(cap)
   for (let f = 0; f < triangleCount; f++) {
+    const fo = f * 3
     for (let e = 0; e < 3; e++) {
-      const u = indices[f * 3 + e]
-      const v = indices[f * 3 + ((e + 1) % 3)]
+      const u = indices[fo + e]
+      const v = indices[fo + (e === 2 ? 0 : e + 1)]
       if (u === v) return false
       const key = u < v ? u * SHIFT + v : v * SHIFT + u
-      counts.set(key, (counts.get(key) ?? 0) + 1)
+      const hi = Math.floor(key / 4294967296)
+      const lo = key - hi * 4294967296
+      let h = Math.imul(lo | 0, 0x9e3779b1) ^ Math.imul(hi | 0, 0x85ebca77)
+      h = (h ^ (h >>> 16)) & mask
+      while (true) {
+        const k = keys[h]
+        if (k === -1) {
+          keys[h] = key
+          counts[h] = 1
+          break
+        }
+        if (k === key) {
+          if (counts[h] < 3) counts[h]++
+          break
+        }
+        h = (h + 1) & mask
+      }
     }
   }
-  for (const c of counts.values()) {
-    if (c !== 2) return false
+  for (let i = 0; i < cap; i++) {
+    if (keys[i] !== -1 && counts[i] !== 2) return false
   }
   return true
 }
@@ -1244,12 +1440,20 @@ function quadricErrorAt(q: Float64Array, vi: number, x: number, y: number, z: nu
  * plausible edge counts afterwards but is no longer a 2-manifold, which is
  * exactly the failure that leaves 4- and 6-fold edges behind.
  */
+interface LinkScratch {
+  stamp: number
+  oppMark: Int32Array
+  ruMark: Int32Array
+  rvMark: Int32Array
+}
+
 function linkConditionOk(
   vertFaces: number[][],
   faceAlive: Uint8Array,
   indices: Uint32Array,
   u: number,
   v: number,
+  scratch: LinkScratch,
 ): boolean {
   // The link condition (Borisov–Huang–Wang): the collapse u->v is
   // topologically safe exactly when
@@ -1266,46 +1470,88 @@ function linkConditionOk(
   //
   // This is the check that keeps 4- and 6-fold edges from appearing: they come
   // from exactly those pinch collapses.
+  //
+  // The sets are stamped arrays rather than Set objects: this runs for every
+  // candidate collapse, and allocating three Sets per candidate dominated
+  // decimation. The membership semantics are identical.
+
+  if (++scratch.stamp === 0x7fffffff) {
+    scratch.oppMark.fill(0)
+    scratch.ruMark.fill(0)
+    scratch.rvMark.fill(0)
+    scratch.stamp = 1
+  }
+  const stamp = scratch.stamp
+  const oppMark = scratch.oppMark
+  const ruMark = scratch.ruMark
+  const rvMark = scratch.rvMark
 
   // Opposite vertices of the faces that actually span this edge.
-  const opposite = new Set<number>()
-  for (const f of vertFaces[u]) {
+  const uFaceList = vertFaces[u]
+  let opp0 = -1
+  let opp1 = -1
+  let oppCount = 0
+  for (let j = 0; j < uFaceList.length; j++) {
+    const f = uFaceList[j]
     if (!faceAlive[f]) continue
-    const a = indices[f * 3]
-    const b = indices[f * 3 + 1]
-    const c = indices[f * 3 + 2]
-    if ((a === u && b === v) || (b === u && a === v)) opposite.add(c)
-    else if ((b === u && c === v) || (c === u && b === v)) opposite.add(a)
-    else if ((c === u && a === v) || (a === u && c === v)) opposite.add(b)
+    const fo = f * 3
+    const a = indices[fo]
+    const b = indices[fo + 1]
+    const c = indices[fo + 2]
+    let opp = -1
+    if ((a === u && b === v) || (b === u && a === v)) opp = c
+    else if ((b === u && c === v) || (c === u && b === v)) opp = a
+    else if ((c === u && a === v) || (a === u && c === v)) opp = b
+    if (opp === -1 || oppMark[opp] === stamp) continue
+    oppMark[opp] = stamp
+    if (oppCount === 0) opp0 = opp
+    else if (oppCount === 1) opp1 = opp
+    oppCount++
+    if (oppCount > 2) return false
   }
   // A manifold interior edge has exactly two incident faces; anything else
   // means this edge is already non-manifold and must not be collapsed.
-  if (opposite.size !== 2) return false
+  if (oppCount !== 2) return false
 
-  const ringOf = (x: number): Set<number> => {
-    const s = new Set<number>()
-    for (const f of vertFaces[x]) {
-      if (!faceAlive[f]) continue
-      for (let k = 0; k < 3; k++) {
-        const vi = indices[f * 3 + k]
-        if (vi !== x) s.add(vi)
-      }
+  // Mark the one-ring fans of u and v from their live incident faces.
+  for (let j = 0; j < uFaceList.length; j++) {
+    const f = uFaceList[j]
+    if (!faceAlive[f]) continue
+    const fo = f * 3
+    const a = indices[fo]
+    const b = indices[fo + 1]
+    const c = indices[fo + 2]
+    if (a !== u) ruMark[a] = stamp
+    if (b !== u) ruMark[b] = stamp
+    if (c !== u) ruMark[c] = stamp
+  }
+  const vFaceList = vertFaces[v]
+  for (let j = 0; j < vFaceList.length; j++) {
+    const f = vFaceList[j]
+    if (!faceAlive[f]) continue
+    const fo = f * 3
+    const a = indices[fo]
+    const b = indices[fo + 1]
+    const c = indices[fo + 2]
+    if (a !== v) rvMark[a] = stamp
+    if (b !== v) rvMark[b] = stamp
+    if (c !== v) rvMark[c] = stamp
+  }
+
+  // Both opposite vertices must be shared neighbours, and no other vertex
+  // may be common to both rings.
+  if (ruMark[opp0] !== stamp || rvMark[opp0] !== stamp) return false
+  if (ruMark[opp1] !== stamp || rvMark[opp1] !== stamp) return false
+  for (let j = 0; j < uFaceList.length; j++) {
+    const f = uFaceList[j]
+    if (!faceAlive[f]) continue
+    const fo = f * 3
+    for (let k = 0; k < 3; k++) {
+      const w = indices[fo + k]
+      if (w === u) continue
+      if (rvMark[w] === stamp && w !== opp0 && w !== opp1) return false
     }
-    return s
   }
-
-  const ru = ringOf(u)
-  const rv = ringOf(v)
-  for (const w of opposite) {
-    // The two opposite vertices are shared neighbours by construction; the
-    // condition fails if either is missing from a ring, or if any *other*
-    // vertex is common to both rings.
-    if (!ru.has(w) || !rv.has(w)) return false
-  }
-  for (const w of ru) {
-    if (rv.has(w) && !opposite.has(w)) return false
-  }
-
   return true
 }
 
@@ -1314,7 +1560,7 @@ function linkConditionOk(
  * system is singular (a genuinely flat region, where the midpoint is as good
  * as anything and the solve would be ill-conditioned).
  */
-function optimalPosition(q: Float64Array, o: number): [number, number, number] | null {
+function optimalPosition(q: Float64Array, o: number, out: Float64Array): boolean {
   const a11 = q[o]
   const a12 = q[o + 4]
   const a13 = q[o + 5]
@@ -1327,7 +1573,7 @@ function optimalPosition(q: Float64Array, o: number): [number, number, number] |
 
   const det =
     a11 * (a22 * a33 - a23 * a23) - a12 * (a12 * a33 - a23 * a13) + a13 * (a12 * a23 - a22 * a13)
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return false
 
   const inv = 1 / det
   const x =
@@ -1337,8 +1583,11 @@ function optimalPosition(q: Float64Array, o: number): [number, number, number] |
   const z =
     inv * (a11 * (a22 * b3 - b2 * a23) - a12 * (a12 * b3 - b2 * a13) + b1 * (a12 * a23 - a22 * a13))
 
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null
-  return [x, y, z]
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false
+  out[0] = x
+  out[1] = y
+  out[2] = z
+  return true
 }
 
 // --- step 3: collapse -----------------------------------------------------
@@ -1351,11 +1600,14 @@ function sharesFace(
   u: number,
   v: number,
 ): boolean {
-  for (const f of vertFaces[u]) {
+  const uf = vertFaces[u]
+  for (let j = 0; j < uf.length; j++) {
+    const f = uf[j]
     if (!faceAlive[f]) continue
-    const a = indices[f * 3]
-    const b = indices[f * 3 + 1]
-    const c = indices[f * 3 + 2]
+    const fo = f * 3
+    const a = indices[fo]
+    const b = indices[fo + 1]
+    const c = indices[fo + 2]
     if ((a === u && b === v) || (b === u && c === v) || (c === u && a === v)) return true
   }
   return false
@@ -1420,7 +1672,7 @@ export function decimateMesh(
   }
 
   const vertAlive = new Uint8Array(V).fill(1)
-  const heap = new CollapseHeap()
+  const heap = new CollapseHeap(T * 8)
 
   // Absolute ceiling on area-weighted quadric cost. Not scaled by the hull's
   // diagonal: the quadric already carries the mesh's physical dimensions, so
@@ -1428,6 +1680,12 @@ export function decimateMesh(
   // short one, which is exactly backwards for a fixed surface tolerance.
   const costCeiling = qualityFactor
   const merged = new Float64Array(10)
+  const linkScratch: LinkScratch = {
+    stamp: 0,
+    oppMark: new Int32Array(V),
+    ruMark: new Int32Array(V),
+    rvMark: new Int32Array(V),
+  }
 
   // Landing point for a collapse, guarded against an ill-conditioned solve.
   //
@@ -1438,66 +1696,92 @@ export function decimateMesh(
   // beam became 66 m). A collapse may shorten an edge, never stretch it
   // arbitrarily, so anything further than the edge's own length is rejected in
   // favour of the midpoint, which is always a legal landing spot.
-  const pickPosition = (u: number, v: number): [number, number, number] => {
+  const pickOut = new Float64Array(3)
+  const optOut = new Float64Array(3)
+  const pickPosition = (u: number, v: number): void => {
     const mx = (pos[u * 3] + pos[v * 3]) / 2
     const my = (pos[u * 3 + 1] + pos[v * 3 + 1]) / 2
     const mz = (pos[u * 3 + 2] + pos[v * 3 + 2]) / 2
-    const opt = optimalPosition(merged, 0)
-    if (!opt) return [mx, my, mz]
+    if (!optimalPosition(merged, 0, optOut)) {
+      pickOut[0] = mx
+      pickOut[1] = my
+      pickOut[2] = mz
+      return
+    }
     const maxTravel = Math.hypot(
       pos[u * 3] - pos[v * 3],
       pos[u * 3 + 1] - pos[v * 3 + 1],
       pos[u * 3 + 2] - pos[v * 3 + 2],
     )
-    if (Math.hypot(opt[0] - mx, opt[1] - my, opt[2] - mz) > maxTravel) return [mx, my, mz]
-    return opt
+    if (Math.hypot(optOut[0] - mx, optOut[1] - my, optOut[2] - mz) > maxTravel) {
+      pickOut[0] = mx
+      pickOut[1] = my
+      pickOut[2] = mz
+      return
+    }
+    pickOut[0] = optOut[0]
+    pickOut[1] = optOut[1]
+    pickOut[2] = optOut[2]
   }
 
   const consider = (u: number, v: number): void => {
     if (u === v) return
-    for (let k = 0; k < 10; k++) merged[k] = quad[u * 10 + k] + quad[v * 10 + k]
-    const p = pickPosition(u, v)
-    const cost = quadricErrorAt(merged, 0, p[0], p[1], p[2])
+    const uo = u * 10
+    const vo = v * 10
+    for (let k = 0; k < 10; k++) merged[k] = quad[uo + k] + quad[vo + k]
+    pickPosition(u, v)
+    const cost = quadricErrorAt(merged, 0, pickOut[0], pickOut[1], pickOut[2])
     if (Number.isFinite(cost) && cost <= costCeiling) heap.push(cost, u, v)
   }
 
   for (let f = 0; f < T; f++) {
-    for (let e = 0; e < 3; e++) consider(indices[f * 3 + e], indices[f * 3 + ((e + 1) % 3)])
+    const fo = f * 3
+    const i0 = indices[fo]
+    const i1 = indices[fo + 1]
+    const i2 = indices[fo + 2]
+    consider(i0, i1)
+    consider(i1, i2)
+    consider(i2, i0)
   }
 
   let aliveTris = T
   let sinceCompact = 0
 
   while (aliveTris > targetTriangles && heap.size > 0) {
-    const top = heap.pop()
-    if (top.cost > costCeiling) break
-    const u = top.u
-    const v = top.v
+    heap.pop()
+    if (heap.topCost > costCeiling) break
+    const u = heap.topU
+    const v = heap.topV
     if (!vertAlive[u] || !vertAlive[v]) continue
     if (!sharesFace(vertFaces, faceAlive, indices, u, v)) continue
-    if (!linkConditionOk(vertFaces, faceAlive, indices, u, v)) continue
+    if (!linkConditionOk(vertFaces, faceAlive, indices, u, v, linkScratch)) continue
 
     // Merge v into u at the guarded landing point.
-    for (let k = 0; k < 10; k++) merged[k] = quad[u * 10 + k] + quad[v * 10 + k]
-    const p = pickPosition(u, v)
-    pos[u * 3] = p[0]
-    pos[u * 3 + 1] = p[1]
-    pos[u * 3 + 2] = p[2]
-    for (let k = 0; k < 10; k++) quad[u * 10 + k] = merged[k]
+    const uo = u * 10
+    const vo = v * 10
+    for (let k = 0; k < 10; k++) merged[k] = quad[uo + k] + quad[vo + k]
+    pickPosition(u, v)
+    pos[u * 3] = pickOut[0]
+    pos[u * 3 + 1] = pickOut[1]
+    pos[u * 3 + 2] = pickOut[2]
+    for (let k = 0; k < 10; k++) quad[uo + k] = merged[k]
     vertAlive[v] = 0
 
     // Faces spanning the collapsed edge become degenerate and are dropped —
     // this is the step clustering never performed, and it is what keeps the
     // surface closed. Every other face on v is re-pointed at u.
-    for (const f of vertFaces[v]) {
+    const vf = vertFaces[v]
+    for (let j = 0; j < vf.length; j++) {
+      const f = vf[j]
       if (!faceAlive[f]) continue
-      if (indices[f * 3] === u || indices[f * 3 + 1] === u || indices[f * 3 + 2] === u) {
+      const fo = f * 3
+      if (indices[fo] === u || indices[fo + 1] === u || indices[fo + 2] === u) {
         faceAlive[f] = 0
         aliveTris--
         continue
       }
       for (let k = 0; k < 3; k++) {
-        if (indices[f * 3 + k] === v) indices[f * 3 + k] = u
+        if (indices[fo + k] === v) indices[fo + k] = u
       }
       vertFaces[u].push(f)
     }
@@ -1509,9 +1793,14 @@ export function decimateMesh(
       vertFaces[u] = vertFaces[u].filter((f) => faceAlive[f])
     }
 
-    for (const f of vertFaces[u]) {
+    const uf = vertFaces[u]
+    for (let j = 0; j < uf.length; j++) {
+      const f = uf[j]
       if (!faceAlive[f]) continue
-      for (let e = 0; e < 3; e++) consider(u, indices[f * 3 + ((e + 1) % 3)])
+      const fo = f * 3
+      consider(u, indices[fo + 1])
+      consider(u, indices[fo + 2])
+      consider(u, indices[fo])
     }
   }
 
