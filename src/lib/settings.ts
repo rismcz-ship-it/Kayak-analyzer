@@ -41,9 +41,10 @@ export type UnitSystem = 'metric' | 'imperial'
 export type ThemeKind = 'dark' | 'black'
 
 /**
- * The starting values for a new session and each empty Compare slot — NOT
- * the conditions now on screen: changing one is a change to future runs,
- * never a rewrite of the live fields (plan Task 6 pins that on the page).
+ * The starting values for a new session and each empty Compare slot, and the
+ * values pushed live into the Analyze form and both Compare slots the moment
+ * they are edited in Settings. A Compare slot re-solves at them through its
+ * own debounce; Analyze's last result is marked out of date until Calculate.
  */
 export interface DefaultConditions {
   weightKg: number

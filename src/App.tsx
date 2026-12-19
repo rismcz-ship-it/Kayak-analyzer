@@ -12,7 +12,13 @@ import type { SlotInputs } from './lib/compare'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
-import { defaultInputFields, type InputFields, parseInputs, respellInputFields } from './lib/inputs'
+import {
+  defaultInputFields,
+  type InputFields,
+  parseInputs,
+  respellInputFields,
+  seedInputFields,
+} from './lib/inputs'
 import {
   type AppSettings,
   encodeAppSettings,
@@ -129,6 +135,20 @@ export function AppShell({ store, settingsError }: AppShellProps) {
   const [inputs, setInputs] = useState<InputFields>(() =>
     defaultInputFields(settings.defaults, settings.units),
   )
+  // Default-condition edits in Settings reach the Analyze form LIVE: the
+  // three condition fields are re-seeded from the new defaults in the
+  // session's unit, while the heel controls are left alone. Identity on the
+  // defaults object - a new one only arrives from a settings edit, and
+  // StrictMode's double-invoked mount effects must not re-apply the seed.
+  const lastDefaults = useRef(settings.defaults)
+  useEffect(() => {
+    if (lastDefaults.current === settings.defaults) return
+    lastDefaults.current = settings.defaults
+    setInputs((fields) => ({
+      ...fields,
+      ...seedInputFields(settings.defaults, settings.units),
+    }))
+  }, [settings.defaults, settings.units])
   const parsedInputs = parseInputs(inputs, settings.units)
   const weightKg = parsedInputs.weightKg
   const lcgPercent = parsedInputs.lcgPercent

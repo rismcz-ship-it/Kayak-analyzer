@@ -232,8 +232,9 @@ check(
   'the water line says the NEXT solve uses it',
 )
 check(
-  fresh.includes('Nothing here re-solves anything by itself') === true,
-  'the page states it re-solves nothing',
+  fresh.includes('Default conditions update their fields immediately') === true &&
+    fresh.includes('a Compare slot re-solves at the new values') === true,
+  'the page states default conditions apply live to Compare and wait for Calculate on Analyze',
 )
 
 const salt = render(bag({ water: 'salt' }))
@@ -299,8 +300,9 @@ for (const field of metricFields) {
   )
 }
 check(
-  fresh.includes('Starting values for a new session and each empty Compare slot') === true,
-  'the note says these are starting values, not a change to what is on screen',
+  fresh.includes('editing them updates Analyze and both Compare slots right away') === true &&
+    fresh.includes('Analyze marks its last result out of date until you press Calculate') === true,
+  'the note says default edits update both tabs live and Analyze waits for Calculate',
 )
 
 // THE IMPERIAL SESSION, SAME BAG. This is the check that matters: the stored
@@ -398,7 +400,10 @@ check(
 
 console.log('\n=== 5. what the page does not offer ===')
 
-check(fresh.includes('Calculate') === false, 'the page offers no Calculate')
+check(
+  fresh.includes('>Calculate</button>') === false && fresh.includes('>Calculate<') === false,
+  'the page offers no Calculate control',
+)
 check(fresh.includes('type="submit"') === false, 'and no submit control')
 // The content area's buttons are all real controls: the three nav entries are
 // navigation, and the content holds Browse plus the one switch in Appearance
@@ -689,6 +694,29 @@ const overlaySource = new TextDecoder().decode(
   readFileSync(new URL('../src/components/SettingsOverlay.tsx', import.meta.url)),
 )
 const appSource = new TextDecoder().decode(readFileSync(new URL('../src/App.tsx', import.meta.url)))
+const compareSource = new TextDecoder().decode(
+  readFileSync(new URL('../src/components/CompareView.tsx', import.meta.url)),
+)
+
+// THE LIVE DEFAULT-CONDITION PUSH. Editing a default in Settings must update
+// the Analyze form and both Compare slots without a reload. Both effects key
+// on the defaults object's identity (a fresh object only arrives from a
+// Settings edit) and push the three new numbers through; the Compare effect
+// also bumps `pickSeq` so the panel's raw strings re-seed instead of keeping
+// the old text.
+check(
+  /const lastDefaults = useRef\(settings\.defaults\)/.test(appSource) &&
+    /seedInputFields\(settings\.defaults, settings\.units\)/.test(appSource),
+  'editing default conditions pushes them live into the Analyze form',
+)
+check(
+  /const lastDefaults = useRef\(defaults\)/.test(compareSource) &&
+    /weightKg: defaults\.weightKg/.test(compareSource) &&
+    /lcgPctLwl: defaults\.lcgPctLwl/.test(compareSource) &&
+    /kgMm: defaults\.kgMm/.test(compareSource) &&
+    /pickSeq: slot\.pickSeq \+ 1/.test(compareSource),
+  'editing default conditions pushes them live into both Compare slots and re-seeds their fields',
+)
 
 // WHICH NODE DISMISSES. The mousedown sits on the OUTER WRAPPER, not on the
 // backdrop div - the wrapper is what a click on the dimmed page and a click on

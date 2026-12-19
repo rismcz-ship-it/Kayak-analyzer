@@ -36,11 +36,14 @@ import { useUnits } from './UnitsProvider'
  *
  * What this pane is NOT: it is not a second place to solve anything. Every
  * control writes straight into the settings bag its parent owns (which writes
- * it through to storage), and the change is taken up by the NEXT solve — the
- * one on screen keeps the pose it was solved at, which is why nothing here
- * re-solves, re-draws or resets what the user is looking at. The Appearance
- * controls are the one exception to "next solve": the parent mirrors them onto
- * the document at once, so the theme and reduced motion apply live.
+ * it through to storage). Default conditions are pushed live into the Analyze
+ * form and both Compare slots; a loaded Compare slot then re-solves through
+ * its own debounce, while Analyze keeps its last answer marked out of date
+ * until the user presses Calculate. Water and units are taken up by the NEXT
+ * solve for a loaded hull (water reaches empty Compare slots at once); the
+ * one on screen keeps the pose it was solved at. Appearance controls are
+ * mirrored onto the document at once, so the theme and reduced motion apply
+ * live.
  *
  * There is deliberately NO app-data row: where the settings file lives is a
  * path nobody should change, so it is not a preference and does not belong on
@@ -513,8 +516,9 @@ export default function SettingsPanel({ settings, onChange, restoreCount }: Sett
           ) : (
             <>
               <p className="mb-4 text-[11px] leading-snug text-ink-3">
-                The preferences the Analyze and Compare tabs read. Nothing here re-solves anything
-                by itself — a change is taken up by the next solve.
+                The preferences the Analyze and Compare tabs read. Default conditions update their
+                fields immediately; a Compare slot re-solves at the new values, while Analyze waits
+                for Calculate.
               </p>
 
               <Section title="General" active={active === 'general'}>
@@ -596,8 +600,9 @@ export default function SettingsPanel({ settings, onChange, restoreCount }: Sett
                     />
                   </div>
                   <p className="mt-3 text-[11px] leading-snug text-ink-3">
-                    Starting values for a new session and each empty Compare slot — every launch
-                    starts from them, and editing them does not change the conditions now on screen.
+                    Every launch starts from these values, and editing them updates Analyze and both
+                    Compare slots right away. A Compare slot re-solves at the new values; Analyze
+                    marks its last result out of date until you press Calculate.
                   </p>
                 </Card>
               </Section>
