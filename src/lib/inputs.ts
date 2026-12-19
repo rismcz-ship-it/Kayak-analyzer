@@ -10,11 +10,14 @@
  * The conditions themselves are NOT persisted any more: the Settings bag is the
  * one durable store (its "Default conditions" group), and every launch — and
  * each empty Compare slot — starts from it through `defaultInputFields` below.
- * What the user types afterwards lives in React state for that session only, so
- * reopening the app always shows the conditions the user chose as their
- * defaults rather than the last session's leftovers. That is the fix for the
- * KG bug this module shipped with: the form restored a stored `kgMm: 300` over
- * a saved default of 280, and no amount of editing the default could move it.
+ * Editing a default in Settings also pushes the three numbers live into the
+ * Analyze form and both Compare slots, so the forms on screen update without a
+ * reload. What the user types afterwards lives in React state for that session
+ * only, so reopening the app always shows the conditions the user chose as
+ * their defaults rather than the last session's leftovers. That is the fix for
+ * the KG bug this module shipped with: the form restored a stored
+ * `kgMm: 300` over a saved default of 280, and no amount of editing the
+ * default could move it.
  *
  * One rule still holds the module together: the FORM and the SETTINGS DEFAULTS
  * share one gate. `parseInputs` and the bag's own validation (`settings.ts`)

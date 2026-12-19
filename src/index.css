@@ -44,6 +44,30 @@
   --color-grid: rgba(255, 255, 255, 0.028);
 }
 
+/* Appearance → Theme: Black. The same neutral scale, darkened for
+   OLED-style displays. Only the neutral surfaces move; the accent, semantic
+   and ink tones stay put, so every contrast pair the palette was measured
+   against still holds. Set on `:root` by `App.tsx` from the settings bag. */
+:root[data-theme="black"] {
+  --color-page: #000000;
+  --color-rail: #06080b;
+  --color-panel: #0d1116;
+  --color-panel-2: #141a21;
+  --color-line: #191f27;
+  --color-line-2: #252f39;
+}
+
+/* Appearance → Reduce motion. Transitions, keyframe animations and smooth
+   scrolling collapse to nothing, without removing any control or state. */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 @layer base {
   html,
   body,
@@ -53,6 +77,9 @@
 
   body {
     @apply bg-page text-ink font-ui antialiased;
+    /* Native controls (scrollbars, the dropdown lists the selects open) follow
+       the dark palette instead of rendering light chrome on a dark pane. */
+    color-scheme: dark;
     overflow: hidden;
   }
 

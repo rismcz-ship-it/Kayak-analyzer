@@ -12,7 +12,13 @@ import type { SlotInputs } from './lib/compare'
 import { loadSettingsStore, type SettingsStore } from './lib/host'
 import type { TrimSolveResult } from './lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from './lib/hydrostatics'
-import { defaultInputFields, type InputFields, parseInputs, respellInputFields } from './lib/inputs'
+import {
+  defaultInputFields,
+  type InputFields,
+  parseInputs,
+  respellInputFields,
+  seedInputFields,
+} from './lib/inputs'
 import {
   type AppSettings,
   encodeAppSettings,
@@ -129,6 +135,20 @@ export function AppShell({ store, settingsError }: AppShellProps) {
   const [inputs, setInputs] = useState<InputFields>(() =>
     defaultInputFields(settings.defaults, settings.units),
   )
+  // Default-condition edits in Settings reach the Analyze form LIVE: the
+  // three condition fields are re-seeded from the new defaults in the
+  // session's unit, while the heel controls are left alone. Identity on the
+  // defaults object - a new one only arrives from a settings edit, and
+  // StrictMode's double-invoked mount effects must not re-apply the seed.
+  const lastDefaults = useRef(settings.defaults)
+  useEffect(() => {
+    if (lastDefaults.current === settings.defaults) return
+    lastDefaults.current = settings.defaults
+    setInputs((fields) => ({
+      ...fields,
+      ...seedInputFields(settings.defaults, settings.units),
+    }))
+  }, [settings.defaults, settings.units])
   const parsedInputs = parseInputs(inputs, settings.units)
   const weightKg = parsedInputs.weightKg
   const lcgPercent = parsedInputs.lcgPercent
@@ -167,6 +187,18 @@ export function AppShell({ store, settingsError }: AppShellProps) {
     if (initialSettings.current === settings) return
     void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
   }, [store, settings])
+
+  // Appearance → the document. The theme's overrides are `:root[data-theme=…]`
+  // blocks and the reduced-motion rule keys off `:root[data-reduce-motion]`
+  // (`index.css`), so the bag is mirrored onto the root element here — the
+  // one place the app touches `<html>`. Attributes, not classes, so nothing
+  // in the tree can collide with them; both are idempotent, so StrictMode's
+  // double-invoke is harmless.
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = settings.theme
+    root.dataset.reduceMotion = settings.reduceMotion ? 'true' : 'false'
+  }, [settings.theme, settings.reduceMotion])
 
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)

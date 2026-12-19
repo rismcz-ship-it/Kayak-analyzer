@@ -1,6 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { useCallback, useEffect, useRef } from 'react'
-import type { AppSettings } from '../lib/settings'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type AppSettings, DEFAULT_SETTINGS } from '../lib/settings'
 import { keyDismisses, nextTabTarget, outsideClickWantsClose } from '../lib/settings-overlay'
 import SettingsPanel from './SettingsPanel'
 
@@ -12,14 +12,15 @@ import SettingsPanel from './SettingsPanel'
  * window over the Analyze or Compare tab now - a centered pane on a dimmed
  * backdrop - left by clicking outside it, by Escape or by its own × button.
  *
- * The pane itself is UNTOUCHED: `SettingsPanel` is mounted as the window's
- * body, so every group, control and claim the page made reads exactly as it
- * did, and this file owns only the frame. That is why the component holds no
- * settings state of its own and writes nothing. One consequence of leaving the
- * pane alone is accepted rather than hidden: the pane opens with its own
- * "Settings" line, so the word appears twice in this window - the frame's
- * header and the pane's first line. Removing the pane's copy is a CONTENT
- * change, which belongs to the delivery that owns the pane's copy, not here.
+ * The pane itself is `SettingsPanel`, mounted as the window's body, so every
+ * group, control and claim the page made reads exactly as it did, and this
+ * file owns only the frame. That is why the component holds no settings state
+ * of its own and writes nothing: the only state here is the restore counter
+ * that tells the pane to re-seed its raw fields after the header's Restore
+ * defaults button patches the frozen defaults through. The pane carries its own left nav (its
+ * sections are the pane's business, not the frame's), which is what sets the
+ * window's width: the nav column plus a comfortable content column, where the
+ * pane alone used to fit in 560 px.
  *
  * The rules the frame needs are borrowed from `src/lib/settings-overlay.ts`
  * rather than inlined - `keyDismisses`, `nextTabTarget` and
@@ -63,15 +64,28 @@ export default function SettingsOverlay({
   open,
 }: SettingsOverlayProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  // Bumped on every restore so the pane re-seeds its raw default-condition
+  // strings. The bag alone cannot tell it: a field holding a half-typed value
+  // that never lifted leaves the stored defaults unchanged, yet must still be
+  // cleared back to the frozen ones when Restore defaults is pressed.
+  const [restoreCount, setRestoreCount] = useState(0)
 
-  // Opening moves focus INTO the window. `autoFocus` is not enough here: the
+  // Opening moves focus INTO the window, onto the close button: focusing the
+  // first focusable would land on Restore defaults, where an accidental second
+  // Enter would wipe the user's settings. `autoFocus` is not enough here: the
   // caller keeps this component mounted for the session, so the attribute
   // fires once at mount and never again - leaving the keyboard behind the
   // backdrop on every reopen after the first.
   useEffect(() => {
     if (!open) return
-    dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+    closeRef.current?.focus()
   }, [open])
+
+  const restoreDefaults = () => {
+    onChange(DEFAULT_SETTINGS)
+    setRestoreCount((count) => count + 1)
+  }
 
   /**
    * An outside click closes; a click on the window or anything in it never
@@ -112,7 +126,16 @@ export default function SettingsOverlay({
       if (e.key !== 'Tab') return
       const dialog = dialogRef.current
       if (dialog === null) return
-      const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
+      // VISIBLE stops only. The pane keeps every section mounted and hides the
+      // inactive ones, so this selector matches controls the user cannot see:
+      // `focus()` on a `display:none` node is a no-op, and `preventDefault()`
+      // would already have fired - the same dead-end Tab that a disabled
+      // control makes, and the reason `:not([disabled])` is in the selector
+      // above. A hidden node has no client rects, which is what separates it
+      // from a control that merely sits outside the scroll viewport.
+      const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (node) => node.getClientRects().length > 0,
+      )
       const keys = stops.map((node, at) => node.id || `#${at}`)
       const active = document.activeElement
       const activeAt = active instanceof HTMLElement ? stops.indexOf(active) : -1
@@ -137,11 +160,16 @@ export default function SettingsOverlay({
           by this container's own mousedown; it carries no meaning of its own,
           so it stays out of the accessibility tree.
 
-          The colour is `rail`, NOT `ink`: this is a dark theme, and `ink` is
+          The colour is `page`, NOT `ink`: this is a dark theme, and `ink` is
           the near-white TEXT tone (#e8edf1), so an `ink` scrim paints a milky
-          veil that makes the page behind it look LIGHTER, not dimmed. `rail`
-          is the palette's darkest tone and reads as the dim it is meant to be. */}
-      <div className="absolute inset-0 bg-rail/70" aria-hidden="true" />
+          veil that makes the page behind it look LIGHTER, not dimmed.
+
+          It is the palette's darkest tone at 85%, not `rail` at 70%: the
+          lighter, thinner veil left the stage's bright 3D canvas and its text
+          legible through the scrim, which read as the page going slightly
+          hazy rather than receding behind a window. A darker, denser dim
+          drops the page back and makes the pane the only thing in focus. */}
+      <div className="absolute inset-0 bg-page/85" aria-hidden="true" />
 
       <div
         ref={dialogRef}
@@ -149,7 +177,7 @@ export default function SettingsOverlay({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"
-        className="relative flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-line-2 bg-panel"
+        className="relative flex h-[min(560px,85vh)] w-[min(780px,94vw)] flex-col overflow-hidden rounded-xl border border-line-2 bg-panel shadow-2xl shadow-black/60"
         onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}
         onKeyDown={onWindowKeyDown}
       >
@@ -157,27 +185,51 @@ export default function SettingsOverlay({
           <h2 id="settings-dialog-title" className="text-[13px] text-ink">
             Settings
           </h2>
-          <button
-            type="button"
-            aria-label="Close settings"
-            onClick={onClose}
-            className="rounded-md p-1 text-ink-3 transition-colors hover:bg-panel-2 hover:text-ink"
-          >
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
-              <path
-                d="M6 6l12 12M18 6L6 18"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={restoreDefaults}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-2 px-2.5 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 hover:text-ink active:scale-[0.98]"
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-3.5 w-3.5">
+                <path
+                  d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M3 3v5h5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              Restore defaults
+            </button>
+            <button
+              ref={closeRef}
+              type="button"
+              aria-label="Close settings"
+              onClick={onClose}
+              className="rounded-md p-1 text-ink-3 transition-colors hover:bg-panel-2 hover:text-ink"
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+                <path
+                  d="M6 6l12 12M18 6L6 18"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
 
-        {/* The pane, exactly as the page rendered it: its own `min-h-0 flex-1
-            overflow-y-auto` wrapper is the window's scroll, inside the max
-            height. */}
-        <SettingsPanel settings={settings} onChange={onChange} />
+        {/* The pane fills the rest of the fixed height: its own `min-h-0
+            flex-1` root is what lets the content column scroll inside it. */}
+        <SettingsPanel settings={settings} onChange={onChange} restoreCount={restoreCount} />
       </div>
     </div>
   )

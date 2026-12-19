@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from 'react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 import {
   type CompareOverlaySlot,
   columnIsStale,
@@ -67,10 +67,11 @@ interface CompareViewProps {
    */
   water: WaterKind
   /**
-   * The Settings page's default conditions, for slots that are EMPTY: an empty
-   * slot is seeded from the same bag the home form is, so a change made in
-   * Settings applies to the next slot created rather than to a fresh page's
-   * first boot. A slot the user has typed into keeps its own numbers.
+   * The Settings page's default conditions, pushed live into BOTH slots and
+   * used to construct a fresh or cleared one. Editing them in Settings
+   * overwrites each slot's three numeric conditions (keeping heel and water)
+   * and bumps `pickSeq` so the panel's raw strings re-seed; a loaded slot then
+   * re-solves through its existing debounce.
    */
   defaults: DefaultConditions
   /**
@@ -368,6 +369,36 @@ export default function CompareView({ water, defaults, modelsPath = '' }: Compar
 
   useSlotSolve(slotA, setSlotA, solvers[0])
   useSlotSolve(slotB, setSlotB, solvers[1])
+
+  /**
+   * Default conditions follow the settings edit into the slot's own inputs.
+   *
+   * Both slots take the three new numbers, preserving each slot's heel and
+   * water, and bump `pickSeq` so its panel remounts and its raw field strings
+   * show the new defaults (a slot with a half-typed string never lifted them).
+   * `useSlotSolve` watches the three conditions, so a loaded slot re-solves at
+   * the new values through its existing debounce; an empty slot has nothing
+   * to solve. Identity on `defaults` is the trigger - every Settings edit
+   * hands down a fresh object, while a units change alone does not.
+   */
+  const lastDefaults = useRef(defaults)
+  useEffect(() => {
+    if (lastDefaults.current === defaults) return
+    lastDefaults.current = defaults
+    setSlots(
+      (prev) =>
+        prev.map((slot) => ({
+          ...slot,
+          inputs: {
+            ...slot.inputs,
+            weightKg: defaults.weightKg,
+            lcgPctLwl: defaults.lcgPctLwl,
+            kgMm: defaults.kgMm,
+          },
+          pickSeq: slot.pickSeq + 1,
+        })) as [SlotState, SlotState],
+    )
+  }, [defaults])
 
   /**
    * An empty slot follows the global water setting.
