@@ -1,6 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { useCallback, useEffect, useRef } from 'react'
-import type { AppSettings } from '../lib/settings'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type AppSettings, DEFAULT_SETTINGS } from '../lib/settings'
 import { keyDismisses, nextTabTarget, outsideClickWantsClose } from '../lib/settings-overlay'
 import SettingsPanel from './SettingsPanel'
 
@@ -15,7 +15,9 @@ import SettingsPanel from './SettingsPanel'
  * The pane itself is `SettingsPanel`, mounted as the window's body, so every
  * group, control and claim the page made reads exactly as it did, and this
  * file owns only the frame. That is why the component holds no settings state
- * of its own and writes nothing. The pane carries its own left nav (its
+ * of its own and writes nothing: the only state here is the restore counter
+ * that tells the pane to re-seed its raw fields after the header's Restore
+ * defaults button patches the frozen defaults through. The pane carries its own left nav (its
  * sections are the pane's business, not the frame's), which is what sets the
  * window's width: the nav column plus a comfortable content column, where the
  * pane alone used to fit in 560 px.
@@ -62,15 +64,28 @@ export default function SettingsOverlay({
   open,
 }: SettingsOverlayProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  // Bumped on every restore so the pane re-seeds its raw default-condition
+  // strings. The bag alone cannot tell it: a field holding a half-typed value
+  // that never lifted leaves the stored defaults unchanged, yet must still be
+  // cleared back to the frozen ones when Restore defaults is pressed.
+  const [restoreCount, setRestoreCount] = useState(0)
 
-  // Opening moves focus INTO the window. `autoFocus` is not enough here: the
+  // Opening moves focus INTO the window, onto the close button: focusing the
+  // first focusable would land on Restore defaults, where an accidental second
+  // Enter would wipe the user's settings. `autoFocus` is not enough here: the
   // caller keeps this component mounted for the session, so the attribute
   // fires once at mount and never again - leaving the keyboard behind the
   // backdrop on every reopen after the first.
   useEffect(() => {
     if (!open) return
-    dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+    closeRef.current?.focus()
   }, [open])
+
+  const restoreDefaults = () => {
+    onChange(DEFAULT_SETTINGS)
+    setRestoreCount((count) => count + 1)
+  }
 
   /**
    * An outside click closes; a click on the window or anything in it never
@@ -170,26 +185,51 @@ export default function SettingsOverlay({
           <h2 id="settings-dialog-title" className="text-[13px] text-ink">
             Settings
           </h2>
-          <button
-            type="button"
-            aria-label="Close settings"
-            onClick={onClose}
-            className="rounded-md p-1 text-ink-3 transition-colors hover:bg-panel-2 hover:text-ink"
-          >
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
-              <path
-                d="M6 6l12 12M18 6L6 18"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={restoreDefaults}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-2 px-2.5 text-[11px] text-ink-2 transition-colors hover:bg-panel-2 hover:text-ink active:scale-[0.98]"
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-3.5 w-3.5">
+                <path
+                  d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M3 3v5h5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              Restore defaults
+            </button>
+            <button
+              ref={closeRef}
+              type="button"
+              aria-label="Close settings"
+              onClick={onClose}
+              className="rounded-md p-1 text-ink-3 transition-colors hover:bg-panel-2 hover:text-ink"
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-4 w-4">
+                <path
+                  d="M6 6l12 12M18 6L6 18"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {/* The pane fills the rest of the fixed height: its own `min-h-0
             flex-1` root is what lets the content column scroll inside it. */}
-        <SettingsPanel settings={settings} onChange={onChange} />
+        <SettingsPanel settings={settings} onChange={onChange} restoreCount={restoreCount} />
       </div>
     </div>
   )

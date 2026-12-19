@@ -123,6 +123,7 @@ const render = (settings: AppSettings): string =>
         settings={settings}
         // Nothing here clicks anything, so the callback is never invoked.
         onChange={() => {}}
+        restoreCount={0}
       />
     </UnitsProvider>,
   )
@@ -571,22 +572,26 @@ check(
   "and that id is on the visible 'Settings' title",
 )
 
-// THE CLOSE BUTTON. A keyboard user must be able to leave, and the window's
-// first focusable is the way out - so it must sit BEFORE the panel's controls
-// in the window's DOM order, not after them. Every focusable the pane owns
-// carries an `id`, so "first" is measured against all of them rather than
-// against the one field that happens to be checked first. The frame's own two
-// ids are excluded by name: `settings-dialog` is the wrapper and
+// THE HEADER BUTTONS. A keyboard user must be able to leave, and the window's
+// header sits BEFORE the panel's controls in the window's DOM order, not after
+// them. Restore defaults comes first, right beside the × button, and both
+// precede every focusable the pane owns (each carries an `id`). The frame's
+// own two ids are excluded by name: `settings-dialog` is the wrapper and
 // `settings-dialog-title` the heading, and neither is a Tab stop.
 const FRAME_IDS = ['settings-dialog', 'settings-dialog-title']
+const restoreAt = openWindow.indexOf('>Restore defaults</button>')
 const closeAt = openWindow.indexOf('aria-label="Close settings"')
 const paneStops = [...openWindow.matchAll(/id="(settings-[a-z-]+)"/g)]
   .map((hit) => ({ id: hit[1], at: hit.index ?? 0 }))
   .filter((stop) => FRAME_IDS.includes(stop.id) === false)
 check(
-  closeAt > 0 && paneStops.length > 0 && paneStops.every((stop) => stop.at > closeAt),
-  "the × button is the window's first focusable",
-  `${paneStops.length} pane controls, all after the × at ${closeAt}`,
+  restoreAt > 0 &&
+    restoreAt < closeAt &&
+    restoreAt > openWindow.indexOf('id="settings-dialog-title"') &&
+    paneStops.length > 0 &&
+    paneStops.every((stop) => stop.at > closeAt),
+  'Restore defaults sits beside the × in the header, both before the pane controls',
+  `${paneStops.length} pane controls, restore at ${restoreAt}, × at ${closeAt}`,
 )
 
 // THE PANE IS THE BODY. The window is the SAME pane the page was: every group,
@@ -721,6 +726,34 @@ check(
   'the × button closes through onClose',
 )
 
+// RESTORE DEFAULTS. The header button writes the frozen default bag through
+// the same `onChange` every field uses, and bumps the restore counter so the
+// pane re-seeds its raw default-condition strings (a half-typed invalid value
+// never lifted, so the bag alone would not change).
+check(
+  /onClick=\{restoreDefaults\}/.test(overlaySource) &&
+    /onChange\(DEFAULT_SETTINGS\)/.test(overlaySource) &&
+    /setRestoreCount\(\(count\) => count \+ 1\)/.test(overlaySource),
+  'Restore defaults patches the frozen defaults through onChange and signals the pane',
+)
+check(
+  /setNumeric\(seedInputFields\(DEFAULT_SETTINGS\.defaults, units\)\)/.test(settingsSource) &&
+    /if \(restored\)/.test(settingsSource),
+  'the pane re-seeds its raw fields when the restore signal fires',
+)
+check(
+  /onClick=\{restoreDefaults\}/.test(overlaySource) &&
+    openWindow.includes('>Restore defaults</button>') === true &&
+    /<button\s+type="button"\s+onClick=\{restoreDefaults\}/.test(overlaySource),
+  'Restore defaults is a plain button, not a submit',
+)
+check(
+  /<button\s+type="button"\s+onClick=\{restoreDefaults\}[\s\S]*?<svg[^>]*aria-hidden="true"[\s\S]*?M3 12a9 9 0 1 0 9-9[\s\S]*?Restore defaults/.test(
+    overlaySource,
+  ),
+  'Restore defaults carries the circular-arrow icon beside its label',
+)
+
 check(
   overlaySource.includes('document.addEventListener') === false &&
     overlaySource.includes('window.addEventListener') === false,
@@ -740,9 +773,9 @@ check(
 check(
   /if \(!open\) return/.test(overlaySource) &&
     /\[open\]/.test(overlaySource) &&
-    /querySelector<HTMLElement>\(FOCUSABLE\)/.test(overlaySource) &&
-    /\.focus\(\)/.test(overlaySource),
-  'opening focuses the window, guarded so it refocuses on every reopen',
+    /ref=\{closeRef\}/.test(overlaySource) &&
+    /closeRef\.current\?\.focus\(\)/.test(overlaySource),
+  'opening focuses the × button, never the adjacent Restore defaults button',
 )
 
 // THE TAB TRAP'S STOP LIST. A disabled control cannot take focus, so trapping

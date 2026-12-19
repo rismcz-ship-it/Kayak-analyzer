@@ -5,7 +5,12 @@ import { isDesktop, pickModelsFolder, RUNS_FOLDER_NAME } from '../lib/host'
 import type { WaterKind } from '../lib/hydrostatics'
 import { WATER_DENSITY_KG_PER_M3 } from '../lib/hydrostatics'
 import { type NumericInputs, parseInputs, respellInputFields, seedInputFields } from '../lib/inputs'
-import type { AppSettings, ThemeKind, UnitSystem } from '../lib/settings'
+import {
+  type AppSettings,
+  DEFAULT_SETTINGS,
+  type ThemeKind,
+  type UnitSystem,
+} from '../lib/settings'
 import Switch from './Switch'
 import { useUnits } from './UnitsProvider'
 
@@ -301,9 +306,11 @@ interface SettingsPanelProps {
   settings: AppSettings
   /** A patch into the settings bag; the parent owns the state and the write. */
   onChange: (patch: Partial<AppSettings>) => void
+  /** The window's Restore defaults counter: a change re-seeds the raw field strings. */
+  restoreCount: number
 }
 
-export default function SettingsPanel({ settings, onChange }: SettingsPanelProps) {
+export default function SettingsPanel({ settings, onChange, restoreCount }: SettingsPanelProps) {
   const { units } = useUnits()
   const massUnit = units === 'imperial' ? 'lb' : 'kg'
   const lengthUnit = units === 'imperial' ? 'in' : 'mm'
@@ -332,16 +339,26 @@ export default function SettingsPanel({ settings, onChange }: SettingsPanelProps
   const [numeric, setNumeric] = useState<NumericInputs>(() =>
     seedInputFields(settings.defaults, units),
   )
-  // Re-spelled on a units change. An IDENTITY check, not a counter: React
-  // StrictMode double-invokes mount effects, and a counter would re-spell
-  // twice (the Task 2 M1 lesson).
+  // Re-spelled on a units change, or re-seeded when the window's Restore
+  // defaults button fires. An IDENTITY check, not a counter: React StrictMode
+  // double-invokes mount effects, and a counter would re-spell twice (the Task
+  // 2 M1 lesson). A restore wins over a respell when it also switches the
+  // units back to metric: the half-typed value it replaces must not survive in
+  // the new unit.
   const lastUnits = useRef(units)
+  const lastRestore = useRef(restoreCount)
   useEffect(() => {
+    const restored = lastRestore.current !== restoreCount
     const from = lastUnits.current
-    if (from === units) return
     lastUnits.current = units
+    lastRestore.current = restoreCount
+    if (restored) {
+      setNumeric(seedInputFields(DEFAULT_SETTINGS.defaults, units))
+      return
+    }
+    if (from === units) return
     setNumeric((prev) => respellInputFields(prev, from, units))
-  }, [units])
+  }, [units, restoreCount])
 
   /**
    * One field committed. The WHOLE set is re-parsed through the shared gate,
