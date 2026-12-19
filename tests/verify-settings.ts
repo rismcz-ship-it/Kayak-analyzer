@@ -136,6 +136,8 @@ function freshBag(): AppSettings {
     units: 'metric',
     defaults: { weightKg: 75, lcgPctLwl: 52, kgMm: DEFAULT_KG_MM },
     modelsPath: '',
+    theme: 'dark',
+    reduceMotion: false,
   }
 }
 
@@ -145,6 +147,8 @@ function validElsewhere(): Record<string, unknown> {
     units: 'imperial',
     defaults: { weightKg: 88, lcgPctLwl: 41, kgMm: 310 },
     modelsPath: 'C:/Users/Richard/models',
+    theme: 'black',
+    reduceMotion: true,
   }
 }
 
@@ -168,6 +172,8 @@ check(DEFAULT_SETTINGS.defaults.weightKg === 75, '75 kg is the default weight')
 check(DEFAULT_SETTINGS.defaults.lcgPctLwl === 52, '52 % is the default LCG')
 check(DEFAULT_SETTINGS.defaults.kgMm === DEFAULT_KG_MM, 'the default KG is the solver default')
 check(DEFAULT_SETTINGS.modelsPath === '', 'no models path until one is set')
+check(DEFAULT_SETTINGS.theme === 'dark', 'the dark theme is the default')
+check(DEFAULT_SETTINGS.reduceMotion === false, 'motion is on by default')
 check(
   deepEqual(DEFAULT_SETTINGS.defaults, { weightKg: 75, lcgPctLwl: 52, kgMm: 280 }),
   'the default conditions are asserted without leaning on the solver constant',
@@ -281,6 +287,33 @@ check(
   pathKept.modelsPath,
 )
 
+// Appearance fields: the theme is a closed set, reduceMotion is a real boolean.
+const badTheme = settingsIn({ ...validElsewhere(), theme: 'light' })
+check(badTheme.theme === 'dark', "theme 'light' is not a theme", String(badTheme.theme))
+check(
+  badTheme.reduceMotion === true,
+  'a bad theme keeps reduceMotion',
+  String(badTheme.reduceMotion),
+)
+check(badTheme.units === 'imperial', 'a bad theme keeps the units')
+const emptyTheme = settingsIn({ ...validElsewhere(), theme: '' })
+check(emptyTheme.theme === 'dark', 'an empty theme string falls back')
+const numericTheme = settingsIn({ ...validElsewhere(), theme: 1 })
+check(numericTheme.theme === 'dark', 'a number is not a theme', String(numericTheme.theme))
+const stringMotion = settingsIn({ ...validElsewhere(), reduceMotion: 'true' })
+check(
+  stringMotion.reduceMotion === false,
+  "reduceMotion is a boolean, not the string 'true'",
+  String(stringMotion.reduceMotion),
+)
+check(stringMotion.theme === 'black', 'a bad reduceMotion keeps the theme')
+const zeroMotion = settingsIn({ ...validElsewhere(), reduceMotion: 0 })
+check(
+  zeroMotion.reduceMotion === false,
+  '0 is not a boolean reduceMotion',
+  String(zeroMotion.reduceMotion),
+)
+
 // --- 4. readAppSettings — the defaults object, field by field --------------
 
 console.log('\n=== 4. readAppSettings — the defaults degrade one field at a time ===')
@@ -382,6 +415,8 @@ const saltText = encodeAppSettings({
   units: 'metric',
   defaults: { weightKg: 75, lcgPctLwl: 52, kgMm: DEFAULT_KG_MM },
   modelsPath: '',
+  theme: 'dark',
+  reduceMotion: false,
 })
 check(saltText.includes('"water":"salt"'), 'the water is written as a kind', saltText)
 check(!saltText.includes('1025'), 'and the salt density number never is', saltText)
@@ -391,11 +426,11 @@ check(!saltText.toLowerCase().includes('rho'), 'no rho key either', saltText)
 
 const written = record(encodeAppSettings(freshBag()))
 check(
-  Object.keys(written).join(',') === 'water,units,defaults,modelsPath',
-  'the record keeps its four keys, in order',
+  Object.keys(written).join(',') === 'water,units,defaults,modelsPath,theme,reduceMotion',
+  'the record keeps its six keys, in order',
   Object.keys(written).join(','),
 )
-check(Object.keys(written).length === 4, 'exactly four top-level keys are written')
+check(Object.keys(written).length === 6, 'exactly six top-level keys are written')
 const writtenDefaults = written.defaults as Record<string, unknown>
 check(
   Object.keys(writtenDefaults).join(',') === 'weightKg,lcgPctLwl,kgMm',
@@ -408,11 +443,15 @@ const editedText = encodeAppSettings({
   units: 'imperial',
   defaults: editedDefaults,
   modelsPath: 'C:/Users/Richard/models',
+  theme: 'black',
+  reduceMotion: true,
 })
 const editedRecord = record(editedText)
 check(
   (editedRecord.units as string) === 'imperial' &&
     (editedRecord.modelsPath as string) === 'C:/Users/Richard/models' &&
+    (editedRecord.theme as string) === 'black' &&
+    editedRecord.reduceMotion === true &&
     deepEqual(editedRecord.defaults, editedDefaults),
   'the encoder writes the values it was handed',
   editedText,
@@ -436,6 +475,8 @@ store.write(
     units: 'imperial',
     defaults: { weightKg: 88, lcgPctLwl: 41, kgMm: 310 },
     modelsPath: 'C:/Users/Richard/models',
+    theme: 'black',
+    reduceMotion: true,
   }),
 )
 const back = readAppSettings(store.read)
@@ -445,8 +486,14 @@ check(
     units: 'imperial',
     defaults: { weightKg: 88, lcgPctLwl: 41, kgMm: 310 },
     modelsPath: 'C:/Users/Richard/models',
+    theme: 'black',
+    reduceMotion: true,
   }),
-  'the edited bag comes back identical — models path included',
+  'the edited bag comes back identical — models path and appearance included',
+)
+check(
+  back.theme === 'black' && back.reduceMotion === true,
+  'and the appearance choices survive the round trip',
 )
 check(
   back.modelsPath === 'C:/Users/Richard/models',

@@ -168,6 +168,18 @@ export function AppShell({ store, settingsError }: AppShellProps) {
     void store.write(SETTINGS_STORAGE_KEY, encodeAppSettings(settings))
   }, [store, settings])
 
+  // Appearance → the document. The theme's overrides are `:root[data-theme=…]`
+  // blocks and the reduced-motion rule keys off `:root[data-reduce-motion]`
+  // (`index.css`), so the bag is mirrored onto the root element here — the
+  // one place the app touches `<html>`. Attributes, not classes, so nothing
+  // in the tree can collide with them; both are idempotent, so StrictMode's
+  // double-invoke is harmless.
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = settings.theme
+    root.dataset.reduceMotion = settings.reduceMotion ? 'true' : 'false'
+  }, [settings.theme, settings.reduceMotion])
+
   const calcToken = useRef(0)
   const clientRef = useRef<SolverClient | null>(null)
   const mountedRef = useRef(true)

@@ -33,6 +33,14 @@ import { kgUsable, lcgUsable, weightUsable } from './inputs'
 export type UnitSystem = 'metric' | 'imperial'
 
 /**
+ * The themes the app can wear. `dark` is the palette `index.css` ships with;
+ * `black` re-states the same neutral scale darker for OLED-style displays
+ * (`:root[data-theme='black']`), leaving the accent and semantic colours alone
+ * so every contrast pair the palette passed still holds.
+ */
+export type ThemeKind = 'dark' | 'black'
+
+/**
  * The starting values for a new session and each empty Compare slot — NOT
  * the conditions now on screen: changing one is a change to future runs,
  * never a rewrite of the live fields (plan Task 6 pins that on the page).
@@ -49,6 +57,10 @@ export interface AppSettings {
   defaults: DefaultConditions
   /** Solely the native STL dialog's defaultPath. Empty until set. */
   modelsPath: string
+  /** Appearance → the theme. */
+  theme: ThemeKind
+  /** Appearance → suppress interface transitions and animation. */
+  reduceMotion: boolean
 }
 
 /** Versioned so a future schema change can tell its own entries apart. */
@@ -65,11 +77,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   units: 'metric',
   defaults: { weightKg: 75, lcgPctLwl: 52, kgMm: DEFAULT_KG_MM },
   modelsPath: '',
+  theme: 'dark',
+  reduceMotion: false,
 }
 
 /** The only strings each enum field accepts — an explicit list, not truthiness. */
 const WATERS: readonly string[] = ['fresh', 'salt']
 const UNITS: readonly string[] = ['metric', 'imperial']
+const THEMES: readonly string[] = ['dark', 'black']
 
 function isWaterKind(value: unknown): value is WaterKind {
   return typeof value === 'string' && WATERS.includes(value)
@@ -77,6 +92,10 @@ function isWaterKind(value: unknown): value is WaterKind {
 
 function isUnitSystem(value: unknown): value is UnitSystem {
   return typeof value === 'string' && UNITS.includes(value)
+}
+
+function isThemeKind(value: unknown): value is ThemeKind {
+  return typeof value === 'string' && THEMES.includes(value)
 }
 
 /** `Object`s only: an array or a primitive is not a stored record. */
@@ -131,6 +150,11 @@ export function readAppSettings(read: StorageReader): AppSettings {
       kgMm: numIn(defaults, 'kgMm', kgUsable, DEFAULT_SETTINGS.defaults.kgMm),
     },
     modelsPath: strIn(stored, 'modelsPath', DEFAULT_SETTINGS.modelsPath),
+    theme: isThemeKind(stored.theme) ? stored.theme : DEFAULT_SETTINGS.theme,
+    reduceMotion:
+      typeof stored.reduceMotion === 'boolean'
+        ? stored.reduceMotion
+        : DEFAULT_SETTINGS.reduceMotion,
   }
 }
 
@@ -149,5 +173,7 @@ export function encodeAppSettings(settings: AppSettings): string {
       kgMm: settings.defaults.kgMm,
     },
     modelsPath: settings.modelsPath,
+    theme: settings.theme,
+    reduceMotion: settings.reduceMotion,
   })
 }

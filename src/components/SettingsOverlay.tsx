@@ -12,14 +12,13 @@ import SettingsPanel from './SettingsPanel'
  * window over the Analyze or Compare tab now - a centered pane on a dimmed
  * backdrop - left by clicking outside it, by Escape or by its own × button.
  *
- * The pane itself is UNTOUCHED: `SettingsPanel` is mounted as the window's
- * body, so every group, control and claim the page made reads exactly as it
- * did, and this file owns only the frame. That is why the component holds no
- * settings state of its own and writes nothing. One consequence of leaving the
- * pane alone is accepted rather than hidden: the pane opens with its own
- * "Settings" line, so the word appears twice in this window - the frame's
- * header and the pane's first line. Removing the pane's copy is a CONTENT
- * change, which belongs to the delivery that owns the pane's copy, not here.
+ * The pane itself is `SettingsPanel`, mounted as the window's body, so every
+ * group, control and claim the page made reads exactly as it did, and this
+ * file owns only the frame. That is why the component holds no settings state
+ * of its own and writes nothing. The pane carries its own left nav (its
+ * sections are the pane's business, not the frame's), which is what sets the
+ * window's width: the nav column plus a comfortable content column, where the
+ * pane alone used to fit in 560 px.
  *
  * The rules the frame needs are borrowed from `src/lib/settings-overlay.ts`
  * rather than inlined - `keyDismisses`, `nextTabTarget` and
@@ -112,7 +111,16 @@ export default function SettingsOverlay({
       if (e.key !== 'Tab') return
       const dialog = dialogRef.current
       if (dialog === null) return
-      const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
+      // VISIBLE stops only. The pane keeps every section mounted and hides the
+      // inactive ones, so this selector matches controls the user cannot see:
+      // `focus()` on a `display:none` node is a no-op, and `preventDefault()`
+      // would already have fired - the same dead-end Tab that a disabled
+      // control makes, and the reason `:not([disabled])` is in the selector
+      // above. A hidden node has no client rects, which is what separates it
+      // from a control that merely sits outside the scroll viewport.
+      const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (node) => node.getClientRects().length > 0,
+      )
       const keys = stops.map((node, at) => node.id || `#${at}`)
       const active = document.activeElement
       const activeAt = active instanceof HTMLElement ? stops.indexOf(active) : -1
@@ -137,11 +145,16 @@ export default function SettingsOverlay({
           by this container's own mousedown; it carries no meaning of its own,
           so it stays out of the accessibility tree.
 
-          The colour is `rail`, NOT `ink`: this is a dark theme, and `ink` is
+          The colour is `page`, NOT `ink`: this is a dark theme, and `ink` is
           the near-white TEXT tone (#e8edf1), so an `ink` scrim paints a milky
-          veil that makes the page behind it look LIGHTER, not dimmed. `rail`
-          is the palette's darkest tone and reads as the dim it is meant to be. */}
-      <div className="absolute inset-0 bg-rail/70" aria-hidden="true" />
+          veil that makes the page behind it look LIGHTER, not dimmed.
+
+          It is the palette's darkest tone at 85%, not `rail` at 70%: the
+          lighter, thinner veil left the stage's bright 3D canvas and its text
+          legible through the scrim, which read as the page going slightly
+          hazy rather than receding behind a window. A darker, denser dim
+          drops the page back and makes the pane the only thing in focus. */}
+      <div className="absolute inset-0 bg-page/85" aria-hidden="true" />
 
       <div
         ref={dialogRef}
@@ -149,7 +162,7 @@ export default function SettingsOverlay({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"
-        className="relative flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-line-2 bg-panel"
+        className="relative flex h-[min(560px,85vh)] w-[min(780px,94vw)] flex-col overflow-hidden rounded-xl border border-line-2 bg-panel shadow-2xl shadow-black/60"
         onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => event.stopPropagation()}
         onKeyDown={onWindowKeyDown}
       >
@@ -174,9 +187,8 @@ export default function SettingsOverlay({
           </button>
         </div>
 
-        {/* The pane, exactly as the page rendered it: its own `min-h-0 flex-1
-            overflow-y-auto` wrapper is the window's scroll, inside the max
-            height. */}
+        {/* The pane fills the rest of the fixed height: its own `min-h-0
+            flex-1` root is what lets the content column scroll inside it. */}
         <SettingsPanel settings={settings} onChange={onChange} />
       </div>
     </div>

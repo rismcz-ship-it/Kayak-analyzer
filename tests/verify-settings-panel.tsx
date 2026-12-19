@@ -105,6 +105,8 @@ function bag(patch: Partial<AppSettings> = {}): AppSettings {
     units: 'metric',
     defaults: { weightKg: 75, lcgPctLwl: 52, kgMm: 280 },
     modelsPath: '',
+    theme: 'dark',
+    reduceMotion: false,
   }
   return {
     ...base,
@@ -131,9 +133,81 @@ console.log('\n=== 1. four groups, and the water the bag names ===')
 
 const fresh = render(bag())
 
-for (const title of ['Water', 'Units', 'Default conditions', 'Models folder']) {
-  check(fresh.includes(`>${title}</p>`), `the page has a ${title} group`)
+// The three tabs: General (every app has one), Appearance (the theme and
+// reduced-motion controls), Files (the models folder). Their titles are the
+// pane's `<h3>` section headings.
+for (const title of ['General', 'Appearance', 'Files']) {
+  check(fresh.includes(`>${title}</h3>`), `the page has a ${title} tab`)
 }
+// ...and the cards inside them keep their own names.
+for (const title of ['Water', 'Units', 'Default conditions', 'Models folder']) {
+  check(fresh.includes(`>${title}</p>`), `the page has a ${title} card`)
+}
+
+// THE LEFT NAV. The pane is a nav column plus one tab at a time — the shape
+// every desktop settings screen has. The nav is a table of contents with a
+// search box on top: three entries in tab order, the first marked current,
+// and the build's version in its foot. A static render cannot click an entry,
+// so the SWITCH itself is a source read below; what is pinned here is what
+// the pane opens showing.
+const { APP_VERSION } = await import('../src/lib/app-version.js')
+const nav = fresh.slice(fresh.indexOf('<nav'), fresh.indexOf('</nav>'))
+for (const title of ['General', 'Appearance', 'Files']) {
+  check(nav.includes(`${title}</button>`), `the nav lists ${title}`)
+}
+check(
+  fresh.includes('aria-label="Settings sections"') === true,
+  'the nav names itself for a screen reader',
+)
+check(
+  fresh.split('aria-current="true"').length - 1 === 1,
+  'exactly one nav entry is marked current',
+)
+check(
+  fresh.indexOf('aria-current="true"') < fresh.indexOf('Appearance</button>'),
+  'and it is the first one — the tab the pane opens on',
+)
+check(
+  nav.includes('aria-label="Search settings"') === true &&
+    nav.includes('placeholder="Search"') === true,
+  'the nav carries a search box',
+)
+check(nav.includes(`>${APP_VERSION}</p>`), 'the nav foot shows the build version', nav.slice(-160))
+// Three tabs, one shown: the other two are mounted but hidden, so their
+// state (the half-typed defaults) survives a switch.
+check(
+  fresh.split('class="hidden"').length - 1 === 2,
+  'the two inactive tabs are mounted but hidden',
+)
+// The SWITCH itself is a source read, the way this suite reads every handler
+// a static render cannot fire: an entry must set the active section, and the
+// sections must HIDE rather than unmount - an unmounted section would take the
+// half-typed default strings with it and re-seed them on the way back.
+const settingsSource = new TextDecoder().decode(
+  readFileSync(new URL('../src/components/SettingsPanel.tsx', import.meta.url)),
+)
+check(
+  /onClick=\{\(\) => \{[\s\S]*?setActive\(section\.id\)/.test(settingsSource),
+  'a nav entry switches the pane through setActive',
+)
+check(
+  /SETTINGS_INDEX\.filter\(/.test(settingsSource) && /includes\(needle\)/.test(settingsSource),
+  'the search box filters the settings index case-insensitively',
+)
+check(
+  /setPendingFocus\(entry\.id\)/.test(settingsSource) &&
+    /document\.getElementById\(pendingFocus\)\?\.focus\(\)/.test(settingsSource),
+  'picking a search result focuses the control it names',
+)
+check(
+  /e\.key === 'Escape' && query !== ''/.test(settingsSource) &&
+    /stopPropagation\(\)/.test(settingsSource),
+  'Escape clears a query before it can close the window',
+)
+check(
+  /active \? undefined : 'hidden'/.test(settingsSource),
+  'and the sections hide behind a class rather than unmounting',
+)
 
 check(
   fresh.includes('>Fresh water</option>') === true &&
@@ -325,11 +399,44 @@ console.log('\n=== 5. what the page does not offer ===')
 
 check(fresh.includes('Calculate') === false, 'the page offers no Calculate')
 check(fresh.includes('type="submit"') === false, 'and no submit control')
-// One button, and it is Browse: the whole page writes into the bag and leaves
-// the solving to the other two tabs.
-const buttons = fresh.split('<button').length - 1
-check(buttons === 1, 'the page mounts exactly one button — Browse', String(buttons))
+// The content area's buttons are all real controls: the three nav entries are
+// navigation, and the content holds Browse plus the one switch in Appearance
+// — no Calculate, no Save, no second action implied by a preference.
+const paneContent = fresh.replace(/^[\s\S]*?<\/nav>/, '')
+const buttons = paneContent.split('<button').length - 1
+const navButtons = fresh.replace(/<\/nav>[\s\S]*$/, '').split('<button').length - 1
+check(
+  buttons === 2 && navButtons === 3,
+  'the content holds two controls — Browse and the reduce-motion switch — after three nav entries',
+  `${buttons} content, ${navButtons} nav`,
+)
 check(fresh.includes('kayak-analyzer.settings.v1') === false, 'the page shows no storage key')
+
+// --- 5b. the Appearance tab — a real theme and a real motion switch --------
+
+console.log('\n=== 5b. the Appearance tab ===')
+
+check(
+  fresh.includes('>Dark</option>') === true && fresh.includes('>Black</option>') === true,
+  'the theme dropdown offers both shipped themes',
+)
+check(
+  fresh.includes('value="dark" selected') === true,
+  'a default bag selects the Dark theme',
+  fresh.includes('value="dark"') ? '' : 'no dark option at all',
+)
+const blackBag = render(bag({ theme: 'black', reduceMotion: true }))
+check(
+  blackBag.includes('value="black" selected') === true,
+  'a black theme bag selects the Black theme',
+)
+check(
+  fresh.includes('role="switch"') === true &&
+    fresh.includes('aria-checked="false"') === true &&
+    fresh.includes('aria-labelledby="settings-reduce-motion-label"') === true,
+  'the reduce-motion control is a labelled switch, off by default',
+)
+check(blackBag.includes('aria-checked="true"') === true, 'a reduce-motion bag opens the switch on')
 
 // --- 6. the slot panel's heel seeds ----------------------------------------
 
@@ -485,8 +592,8 @@ check(
 // THE PANE IS THE BODY. The window is the SAME pane the page was: every group,
 // the seeded defaults and the desktop-only Browse all render inside it, so
 // this delivery moves the frame and changes nothing the page claims.
-for (const title of ['Water', 'Units', 'Default conditions', 'Models folder']) {
-  check(openWindow.includes(`>${title}</p>`), `the window shows the ${title} group`)
+for (const title of ['General', 'Appearance', 'Files']) {
+  check(openWindow.includes(`>${title}</h3>`), `the window shows the ${title} tab`)
 }
 check(
   openWindow.includes('id="settings-weight" type="text" inputMode="decimal"') === true &&
@@ -507,13 +614,15 @@ check(
 // it - without the centering the window would sit against an edge and stop
 // reading as a window over the page.
 //
-// The scrim colour is asserted as `rail` and asserted NOT to be `ink`, because
+// The scrim colour is asserted as `page` and asserted NOT to be `ink`, because
 // `ink` is this dark theme's near-white TEXT tone (#e8edf1): an `bg-ink` scrim
 // paints a milky veil and the page behind the window looks LIGHTER. That is
-// the bug this clause pins shut - a dim needs the palette's dark tone.
+// the bug this clause pins shut - a dim needs the palette's dark tone, and the
+// darkest one at 85% rather than a thinner `rail/70` veil the stage showed
+// through.
 check(
   openWindow.includes('aria-hidden="true"') === true &&
-    openWindow.includes('bg-rail/70') === true &&
+    openWindow.includes('bg-page/85') === true &&
     openWindow.includes('bg-ink') === false,
   'the window dims the page behind it',
 )
@@ -521,10 +630,15 @@ check(
   openWindow.includes('fixed inset-0 z-40 flex items-center justify-center') === true,
   'the window is centered over the page',
 )
+// A FIXED HEIGHT, not one that follows the content: the window is the same
+// size on every tab (560 px tall, capped by the viewport), and the content
+// column scrolls inside it. `h-[…]` is the proof; a bare `max-h-` would let a
+// short tab shrink the window back into a strip.
 check(
-  openWindow.includes('max-h-[85vh]') === true &&
-    openWindow.includes('w-[min(560px,92vw)]') === true,
-  'the window is a bounded 560px pane that never outgrows the viewport',
+  openWindow.includes('h-[min(560px,85vh)]') === true &&
+    openWindow.includes('max-h-') === false &&
+    openWindow.includes('w-[min(780px,94vw)]') === true,
+  'the window is a fixed-height, fixed-max-width pane that never outgrows the viewport',
 )
 
 // MOUNTED ONCE, HIDDEN WHEN CLOSED. The three default-condition fields hold
@@ -542,10 +656,20 @@ check(
   'a closed window keeps its fields mounted',
 )
 check(closedWindow.includes(' hidden') === true, 'and the closed window is hidden')
+// The `hidden` class must be on the WRAPPER, not on one of the pane's three
+// inactive sections - which carry it too, since they stay mounted. So the
+// claim is read off the wrapper's own tag rather than from anywhere in the
+// document.
+const firstTag = (html: string): string => html.slice(0, html.indexOf('>'))
 check(
-  openWindow.includes(' hidden') === false,
-  'while the open window carries no hidden class',
-  openWindow.slice(0, 120),
+  firstTag(openWindow).includes(' hidden') === false,
+  'while the open window carries no hidden class on its wrapper',
+  firstTag(openWindow),
+)
+check(
+  firstTag(closedWindow).includes(' hidden') === true,
+  'and the closed one hides that wrapper',
+  firstTag(closedWindow),
 )
 check(
   closedWindow.includes('id="settings-weight"') === true &&
@@ -574,9 +698,9 @@ check(
 // ...and the backdrop div itself carries no handler of its own: the wrapper's
 // mousedown is what catches a click on the dimmed page.
 const backdropLine =
-  overlaySource.split('\n').find((line) => line.includes('bg-rail/')) ?? 'no backdrop line'
+  overlaySource.split('\n').find((line) => line.includes('bg-page/')) ?? 'no backdrop line'
 check(
-  overlaySource.indexOf('onMouseDown={dismiss}') < overlaySource.indexOf('bg-rail/') &&
+  overlaySource.indexOf('onMouseDown={dismiss}') < overlaySource.indexOf('bg-page/') &&
     backdropLine.includes('onMouseDown') === false,
   'the handler sits above the backdrop, which carries none',
   backdropLine.trim(),
@@ -639,6 +763,16 @@ check(
   ),
   "the trap's stop list skips controls that cannot take focus",
   focusableDecl.replace(/\s+/g, ' '),
+)
+// ...AND THE HIDDEN ONES. The pane mounts all four sections and hides the
+// three inactive ones, so the selector above still matches their controls.
+// `focus()` on a `display:none` node is a no-op, so an unfiltered stop list
+// dead-ends the Tab exactly as a disabled control does. The trap must filter
+// to nodes that actually have client rects.
+const trapBlock = overlaySource.slice(overlaySource.indexOf("if (e.key !== 'Tab') return"))
+check(
+  /getClientRects\(\)\.length > 0/.test(trapBlock),
+  "and skips the hidden sections' controls, which the selector still matches",
 )
 
 // FOCUS COMES BACK. `App.tsx` captures what opened the window and restores it
