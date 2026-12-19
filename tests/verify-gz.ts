@@ -124,7 +124,33 @@ const keelZOf = (mesh: Float32Array) => computeBounds(mesh).min.z
  * produced the heel, so a RESTORING arm requires tau_x < 0, i.e. y < 0.
  * Restoring GZ is therefore y_G - y_B, positive = righting the hull back.
  */
+// Pure measurement of a fixed (mesh, mass, KG, angle, keel) tuple. The suite
+// asks for the same heeled pose several times (curve, near-upright probes,
+// oddness pairs, printed table); cache the numbers instead of re-solving the
+// identical draft each time. Every assertion still reads the real measurement.
+const geometricGzCache = new WeakMap<Float32Array, Map<string, ReturnType<typeof measureGz>>>()
+
 function geometricGz(
+  base: Float32Array,
+  targetKg: number,
+  KG: number,
+  heelDeg: number,
+  keelZ: number,
+): { gz: number; BM: number; Awp: number; draft: number } {
+  const key = `${targetKg}|${KG}|${heelDeg}|${keelZ}`
+  let perMesh = geometricGzCache.get(base)
+  if (!perMesh) {
+    perMesh = new Map()
+    geometricGzCache.set(base, perMesh)
+  }
+  const cached = perMesh.get(key)
+  if (cached) return cached
+  const measured = measureGz(base, targetKg, KG, heelDeg, keelZ)
+  perMesh.set(key, measured)
+  return measured
+}
+
+function measureGz(
   base: Float32Array,
   targetKg: number,
   KG: number,
@@ -404,6 +430,15 @@ const solveMeshForCurve = isMeshUsableForHydrostatics(decimated) ? decimated : b
   const GM = upright.GM
   const BM = upright.BM
   const curve = compute_gz_curve(GM, BM)
+  // One full geometric curve call feeds both the per-angle table below and the
+  // shipped-curve assertions further down (it used to be computed twice: once
+  // one angle at a time in this loop, then again as the whole curve).
+  const shipped = compute_gz_curve_geometric(solveMeshForCurve, MASS_KG, KG)
+  const shippedAt = (deg: number): number => {
+    const p = shipped.find((q) => q.heelDeg === deg)
+    if (!p) throw new Error(`compute_gz_curve_geometric did not return heel angle ${deg}`)
+    return p.GZ
+  }
 
   console.log(`  upright: draft ${upright.draftMm.toFixed(2)} mm, GM ${GM}, BM ${BM}`)
   console.log('  heel   measured GZ   shipped GZ   old closed form   BM(phi)  BM/BM0')
@@ -411,8 +446,7 @@ const solveMeshForCurve = isMeshUsableForHydrostatics(decimated) ? decimated : b
 
   for (const p of curve) {
     const m = geometricGz(base, MASS_KG, KG, p.heelDeg, keelZ)
-    const shippedHere = compute_gz_curve_geometric(solveMeshForCurve, MASS_KG, KG, [p.heelDeg])[0]
-      .GZ
+    const shippedHere = shippedAt(p.heelDeg)
     measured.push({ heel: p.heelDeg, gz: m.gz })
     console.log(
       `  ${String(p.heelDeg).padStart(3)}°  ${m.gz.toFixed(3).padStart(11)} ` +
@@ -483,7 +517,7 @@ const solveMeshForCurve = isMeshUsableForHydrostatics(decimated) ? decimated : b
   // legitimately gives a slightly larger KM than the upright case. Comparing
   // across trims would assert a difference that is not a bug.
   const solved = solveTrim(base, MASS_KG)
-  const trimmedUpright = findDraft0Trim(base, MASS_KG, KG, 0)
+  const trimmedUpright = upright
   check(
     'solveTrim GM = KM - KG',
     close(solved.GM, solved.KM - KG, 0.2, 1e-6),
@@ -534,12 +568,7 @@ const solveMeshForCurve = isMeshUsableForHydrostatics(decimated) ? decimated : b
 
   // The SHIPPED curve. compute_gz_curve_geometric is what solveTrim now
   // returns, so these assertions cover the number the chart actually draws.
-  const shipped = compute_gz_curve_geometric(solveMeshForCurve, MASS_KG, KG)
-  const at = (deg: number) => {
-    const p = shipped.find((q) => q.heelDeg === deg)
-    if (!p) throw new Error(`compute_gz_curve_geometric did not return heel angle ${deg}`)
-    return p.GZ
-  }
+  const at = shippedAt
   const lastAngle = DEFAULT_GZ_HEEL_ANGLES_DEG[DEFAULT_GZ_HEEL_ANGLES_DEG.length - 1]
 
   console.log('\n  --- the curve the app plots (compute_gz_curve_geometric) ---')

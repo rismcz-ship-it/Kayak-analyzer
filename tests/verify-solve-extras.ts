@@ -75,9 +75,44 @@ import {
   MM3_PER_KG,
   mm3PerKgFor,
   RHO_KG_PER_M3,
-  solveTrim,
+  type SolveTrimOptions,
+  solveTrim as solveTrimImpl,
+  type TrimSolveResult,
   WATER_DENSITY_KG_PER_M3,
 } from '../src/lib/hydrostatics.js'
+
+// Pure identical solves recur across the sections (notably the 75 kg app-window
+// hull solve in sections 5, 6, 7, 8 and 10). A shard runs several sections in
+// one process, so memoising exact (mesh, mass, options) tuples there removes the
+// duplicate sweeps without touching what any section asserts. Calls with an
+// onAngle observer always run so the observer really fires.
+const solveMemo = new WeakMap<Float32Array, Map<string, TrimSolveResult>>()
+function solveTrim(
+  mesh: Float32Array,
+  target_kg: number,
+  options?: SolveTrimOptions,
+): TrimSolveResult {
+  if (options?.onAngle) return solveTrimImpl(mesh, target_kg, options)
+  const key = JSON.stringify([
+    target_kg,
+    options?.targetLcgPercentFromBow,
+    options?.maxTrimDeg,
+    options?.trimStepDeg,
+    options?.fixedHeelDeg,
+    options?.kgMm,
+    options?.waterDensityKgM3,
+  ])
+  let perMesh = solveMemo.get(mesh)
+  if (!perMesh) {
+    perMesh = new Map()
+    solveMemo.set(mesh, perMesh)
+  }
+  const cached = perMesh.get(key)
+  if (cached) return cached
+  const result = solveTrimImpl(mesh, target_kg, options)
+  perMesh.set(key, result)
+  return result
+}
 
 /** Shape of the `onAngle` progress payload Task 1 adds to `solveTrim`. */
 type AngleInfo = {
@@ -319,12 +354,15 @@ function section4(): void {
 // of a watertight hull is ONE loop — two or more means the contour shattered
 // into open chains and every waterplane-derived number (I_t, BM, GM, Cwp, LCF,
 // TPC) is meaningless from that point on.
+let cachedHull: Float32Array | null = null
 const openHull = (): Float32Array => {
+  if (cachedHull) return cachedHull
   const buffer = readFileSync(new URL('./test-kayak.stl', import.meta.url))
   const positions = new STLLoader().parse(buffer.buffer as ArrayBuffer).attributes.position
     .array as Float32Array
   autoOrientToZUp(positions)
   centerToOrigin(positions)
+  cachedHull = positions
   return positions
 }
 

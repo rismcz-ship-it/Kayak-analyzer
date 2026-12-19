@@ -199,6 +199,17 @@ console.log('\n=== 4. the viewer translates the solver signs ===')
 }
 
 // ---------------------------------------------------------------------------
+// The same solve the app runs: 75 kg, 52% LCG, +/-4.5 deg sweep. Sections 5
+// and 6 both need it — section 6 re-uses it as the un-raised baseline rather
+// than running the identical sweep a second time.
+const solved = solveTrim(positions, 75, {
+  targetLcgPercentFromBow: 52,
+  maxTrimDeg: 4.5,
+  trimStepDeg: 0.1,
+  fixedHeelDeg: 0,
+  kgMm: DEFAULT_KG_MM,
+})
+
 console.log('\n=== 5. published baseline for the committed test hull ===')
 {
   const b = computeBounds(positions)
@@ -218,14 +229,6 @@ console.log('\n=== 5. published baseline for the committed test hull ===')
     `${b.size.z.toFixed(1)} mm`,
   )
 
-  // The same solve the app runs: 75 kg, 52% LCG, +/-4.5 deg sweep.
-  const solved = solveTrim(positions, 75, {
-    targetLcgPercentFromBow: 52,
-    maxTrimDeg: 4.5,
-    trimStepDeg: 0.1,
-    fixedHeelDeg: 0,
-    kgMm: DEFAULT_KG_MM,
-  })
   check(
     `trim = ${BASELINE.trimDeg} deg`,
     Math.abs(solved.trimDeg - BASELINE.trimDeg) <= BASELINE.trimTolDeg,
@@ -241,16 +244,10 @@ console.log('\n=== 5. published baseline for the committed test hull ===')
   // How closely the solved trim lines the LCB up with the LCG. The value
   // depends on the sweep window: the solver ranks candidate angles by the
   // LCB/LCB offset, so a wider window can land on a marginally different
-  // angle. Both the app's window and the solver's own default are printed
-  // so the published number below is traceable to one of them.
-  const withDefaultWindow = solveTrim(positions, 75, {
-    targetLcgPercentFromBow: 52,
-    kgMm: DEFAULT_KG_MM,
-  })
+  // angle. The published number below is the app's own +/-4.5 deg window.
   console.log(
     `  info LCB-LCG offset: app window (+/-4.5 deg) ${solved.lcbLcgOffsetMm.toFixed(3)} mm` +
-      ` | solver default (+/-3.5 deg) ${withDefaultWindow.lcbLcgOffsetMm.toFixed(3)} mm` +
-      ` | trim ${solved.trimDeg} vs ${withDefaultWindow.trimDeg} deg`,
+      ` at trim ${solved.trimDeg} deg`,
   )
   check(
     `LCB-LCG offset = ${BASELINE.lcbLcgOffsetMm} mm`,
@@ -291,13 +288,7 @@ console.log('\n=== 5. published baseline for the committed test hull ===')
 // ---------------------------------------------------------------------------
 console.log('\n=== 6. KG is threaded through the solve ===')
 {
-  const base = solveTrim(positions, 75, {
-    targetLcgPercentFromBow: 52,
-    maxTrimDeg: 4.5,
-    trimStepDeg: 0.1,
-    fixedHeelDeg: 0,
-    kgMm: DEFAULT_KG_MM,
-  })
+  const base = solved
 
   check('the solve reports the KG it used', base.kgMm === DEFAULT_KG_MM, `${base.kgMm} mm`)
   check(

@@ -55,6 +55,12 @@ The single gate is **`npm run ci`** — `typecheck` → `biome check` (format + 
 via `.gitattributes`) — run `npm exec -- biome check --write` on your touched files
 instead of hand-formatting (this machine blocks `npx` via PowerShell execution policy).
 
+`ci` calls the tools directly — `tsc -b --noEmit && biome check . && node
+tests/run-suites.mjs && vite build` — rather than nesting `npm run` for each step: three
+wrappers cost ~0.7 s apiece on Windows, and the build's `tsc -b` was a second type-check of
+the same three `noEmit` programs the gate had just checked. `npm run build` keeps its
+`tsc -b && vite build` form because Tauri's `beforeBuildCommand` calls it.
+
 **Cadence** (added 2026-11-17): the gate is the _definition of done_, not a per-edit smoke
 test. While working, run the scoped check after each file you touch — `npm.cmd run
 typecheck` plus `npm exec -- biome check --write` on the touched files — and run the full
@@ -71,11 +77,21 @@ stopped launching in waves: ~105 s suite stage / ~114 s gate on the CI 80-case s
 runner's worker cap now `min(12, availableParallelism())` and the three heaviest suites
 sharding their case loops across child processes of their own: typecheck 1.7 s, suite
 stage 70.6 s, the full gate 93.4 s on the 240-case local set (a few seconds either way
-with machine load). The ×-over-typecheck ratios
+with machine load); and re-measured once more on 2026-12-15 with the suite work
+de-duplicated and the `ci` chain flattened: typecheck 1.7 s, suite stage 19.4 s, full gate
+27.4 s on the 240-case local set — drawn twice on the identical tree, the second draw took
+43.4 s (suite stage 30.2 s, a 6.25 s vite draw), so the end-to-end total is noise-dominated;
+what is reproducible is the ~4.5 s of tool chain removed (three npm wrappers and a duplicate
+`tsc -b`). The ×-over-typecheck ratios
 above are history, not a live property — the suites now run up to 12-way parallel in
-`tests/run-suites.mjs` on free-worker scheduling, so the suite stage is bounded by its
-slowest suite, not by its sum, and inside a sharded suite the case loop is bounded by its
-busiest shard, not by its every case. The gate answers the same question either way; it
+`tests/run-suites.mjs` on free-worker scheduling, so the stage is bounded by whichever is
+larger: its critical path (the slowest suite, or a sharded suite's busiest shard) or its
+total work ÷ effective parallelism. On this box the second term dominates — the 30 suites
+run 143.7 s serially and 19.4–30.2 s in the parallel stage (4.3–7.4× effective parallelism;
+a third of that "work" is tsx-loader startup every process pays), and the 27.4 s gate draw
+had its slowest suite at 10.2 s while the stage took 19.4 s — so do not model a gate number
+from the pole suite alone, and do not read a single end-to-end total as more precise than
+the ±5 s it carries. The gate answers the same question either way; it
 just answers it in about a fifth of the time.
 
 In detail, before completing any task:
