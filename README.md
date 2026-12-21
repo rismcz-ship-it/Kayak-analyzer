@@ -145,8 +145,6 @@ and worktree (`.gitattributes`), which keeps the Biome line-ending check quiet.
 - The Windows installer is **unsigned**, so its first launch shows a SmartScreen warning. Only
   matters for machines other than the build machine's.
 - The numbers are static hydrostatics: no waves, no dynamics, no structural check.
-- `references/*.json` describes target event formats. One of them, `kayak_analyzer_solver.json`,
-  has a producer now: the results panel's save. The other four have none.
 
 ## Layout
 
@@ -181,5 +179,5 @@ src/components/               Viewer3D, AnalyzeStage, ConditionsPanel, ResultsPa
 src-tauri/                    the desktop shell: Rust main.rs, the settings commands, bundle config
 src-tauri/installer/          the Windows installer: Inno Setup script, artwork, render + build scripts
 tests/                        thirty assertion suites + diagnostic scripts + the test mesh
-references/                   five target schemas for saved runs; one has a producer (the results panel's save)
+references/                   the saved-run schema for the results panel's save
 ```

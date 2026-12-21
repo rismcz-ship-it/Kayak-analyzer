@@ -76,13 +76,11 @@ npm run test:print
 | `test-auto-orient.ts` | `autoOrientToZUp()` — original STL, then an explicit 180° swap; re-orient is a no-op and the volume centroid stays on the swapped side |
 | `test-box.ts`         | Geometry helpers + `solveTrim` on a synthetic hull with known ground truth                                                             |
 | `test-solver.ts`      | Full pipeline across four orientation cases (auto, explicit 180° swap, manual, rotate 180°)                                            |
-| `test-lcb.mjs`        | Raw mesh validation on a local hull — `$KAYAK_LOCAL_HULL_DIR`/`~/Downloads/Kayak v2.stl`; skips itself when absent                     |
 
 ## Running a single file
 
 ```bash
 npm exec -- tsx tests/verify-analytic.ts
-node tests/test-lcb.mjs
 ```
 
 (`npx` is blocked by the PowerShell execution policy on this machine — use `npm exec --`.)
