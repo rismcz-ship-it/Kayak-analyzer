@@ -1,183 +1,229 @@
-# Kayak-Analyzer
+# Kayak Analyzer
 
-Static hydrostatics analyzer for kayak hulls: load an STL, set the paddler and the water, and read
-the draft, trim, freeboard, form coefficients and the stability (GZ) curve.
+Static hydrostatics for kayak hulls. Load an STL, set the paddler weight, LCG, KG and water
+conditions, and the app solves the hull's floating position: draft, trim, bow and stern freeboard,
+displacement, form coefficients, and the GZ stability curve.
 
-One codebase, two forms:
+The same codebase runs in two forms:
 
-- **Desktop app** — Tauri v2 on Windows: a real window, a native STL file dialog, settings saved to
-  a file on disk. This is the form you hand to someone else.
-- **Browser app** — the same UI in a tab.
+- **Desktop app** (Windows, Tauri v2): a normal window with a native STL file picker and settings
+  stored on disk. This is the build you give to someone else.
+- **Browser app**: the same interface in a tab.
 
-There is no server, no backend and no Python — the solver is TypeScript and every number is
-computed on your machine. Nothing you load leaves it.
+The solver is plain TypeScript and runs in the browser (or the desktop WebView). There is no
+server, no backend and no Python, and files you load never leave your machine.
 
-## Install the desktop app
+## Installing the desktop app
 
-1. Run the installer produced by `npm run installer` —
-   `src-tauri/target/release/bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe`.
-   It installs for the current user, so it needs no administrator. WebView2 ships with Windows 11.
-2. **Expect a SmartScreen warning** ("Windows protected your PC") on first launch — the build is
-   unsigned. Click **More info → Run anyway**. That is the only extra step, and it disappears once
-   the build is code-signed.
-3. Launch **Kayak Analyzer** from the Start menu. Settings persist in
-   `%APPDATA%\com.kayak.analyzer\settings.json`.
+The installer is built locally with `npm run installer` and lands at
+`src-tauri/target/release/bundle/inno/Kayak Analyzer_0.1.0_x64-setup.exe`.
 
-## Quick Start
+The install is per-user, so it does not need an administrator. WebView2 is included with Windows
+11; on Windows 10 the installer checks for it and points you at Microsoft's download if it is
+missing.
 
-Desktop: launch the app, click **Browse files**, pick a `.stl` hull.
-Browser: `npm run dev`, then open the URL Vite prints.
+The build is unsigned, so the first launch shows the SmartScreen prompt ("Windows protected your
+PC"). Click **More info**, then **Run anyway**. Any machine that did not build the binary sees this
+until the app is code-signed.
 
-1. The hull auto-orients (longest axis → length, deck up, bow at +X) and renders in the 3D view.
-2. Set the conditions: **Target weight** (paddler + gear), **LCG from bow** (% of waterline
-   length), **KG above keel**. Turn on **Fixed heel** to heel the hull before the solve.
-3. Press **Calculate**. The trim sweep evaluates ~1000 waterplanes and takes a few seconds; the
-   progress bar shows the sweep, and it can be cancelled.
-4. Read the results: draft, trim (positive = bow up), bow and stern freeboard, displacement,
-   block/prismatic/midship coefficients, KB/KM/GM, and the GZ curve with its peak, the AVS and any
-   end-immersion warning.
-5. **Save JSON** or **Save CSV** under the results panel writes that answer to the
-   `Kayak Analyzer runs` folder inside your Models folder (Settings). The file records the
-   conditions the answer was solved at, so it stays reproducible.
+Settings are saved to `%APPDATA%\com.kayak.analyzer\settings.json`. Launch **Kayak Analyzer** from
+the Start menu when the installer finishes.
 
-## Features
+## Quick start
 
-**Hydrostatics** — for the solved waterplane:
+Desktop: start the app and click **Browse files** (or drop an STL on the card).
+Browser: run `npm run dev` and open the URL Vite prints.
+
+1. Pick a `.stl` hull. The mesh is reoriented so its longest axis runs along X with the deck up
+   and the bow at +X, then shown in the 3D view with the waterline.
+2. Set the conditions: **Target weight** (paddler plus gear), **LCG from bow** (percent of
+   waterline length), and **KG above keel**. Turn on **Fixed heel** to solve at a set heel angle.
+3. Press **Calculate**. The solver tries 30 trim candidates in a coarse-then-fine sweep
+   (within ±4.5°, refined to 0.1°) and keeps the one where LCB is closest to LCG. A progress bar
+   follows the sweep, and the run can be cancelled.
+4. Read the results: draft, trim (positive means bow up), freeboard at bow and stern, displacement,
+   block, prismatic and midship coefficients, KB/BM/KM/GM, and the GZ curve with its peak, the AVS
+   and a warning when a bow or stern tip goes under before the hull reaches its vanishing angle.
+5. **Save JSON** or **Save CSV** exports the answer on screen. The _Saving a run_ section below
+   explains where the files go.
+
+## What it does
+
+**Hydrostatics** for the solved waterplane:
 
 - Draft, displacement, immersed volume
 - Block (Cb), prismatic (Cp) and midship (Cm) coefficients
-- Waterplane area, LCB (centre of buoyancy) and the LCB–LCG offset
-- KB (keel → buoyancy), BM (metacentric radius), KM (keel → metacentre), GM (metacentric height)
+- Waterplane area, LCB and the LCB–LCG offset
+- KB (keel to buoyancy), BM (metacentric radius), KM (keel to metacentre), GM (metacentric height)
 
 **Stability**
 
-- GZ righting-arm curve, plotted against heel, with its peak, the AVS and an "an end immerses
-  first" warning
-- Fixed heel-angle input, so draft and BM can be watched as the hull heels over
-- KG input (height above the keel), so GM reflects your own paddler's height
+- GZ righting-arm curve against heel, sampled from 0° to 45° in 5° steps, with its peak, the
+  angle of vanishing stability (AVS) and a warning when a bow or stern tip immerses before the
+  hull reaches that angle
+- Fixed heel angle, so draft and BM can be watched as the hull heels
+- KG as a height above the keel, so GM reflects your own paddler's centre of gravity
 
 **Trim**
 
-- Automatic trim solve: the solver sweeps pitch angles and picks the one that brings LCB into
-  line with LCG
-- Bow and stern freeboard at that trim
+- Automatic trim solve: the hull is pitched through a sweep of angles and the one that lines LCB
+  up with LCG wins
+- Bow and stern freeboard at the solved trim
 
 **Hull handling**
 
-- STL load (25 MB cap, parsed in memory) via the native dialog on the desktop, drag-and-drop in
-  the browser
-- Automatic reorientation to the app's axes: Z-up, X = length, Y = beam, whatever the file used
-- 3D view with the waterline plane, rotating with trim and heel
-- Unit sanity check: a file exported in metres gets an explicit "Apply ×1000" offer instead of a
-  silently mislabelled hull
-- The bow is whichever end the oriented mesh puts at +X — the app does not guess it from the
-  hull's shape, because a wrong guess silently inverts every freeboard and the trim
+- STL files up to 25 MB, parsed in memory
+- Automatic reorientation from whatever axis convention the file used to Z-up, X = length
+  (bow at +X), Y = beam
+- 3D view with the waterline plane, moving with trim and heel
+- Unit sanity check: a file exported in metres gets an explicit "Apply ×1000" offer instead of
+  being silently treated as millimetres
+- The bow is whatever the oriented mesh puts at +X. The app does not guess it from hull shape,
+  because a wrong guess would invert every freeboard and the trim direction
 
-**Saving a run** — the results panel's **Save JSON** / **Save CSV** write the answer that is on
-screen to a file in `Kayak Analyzer runs`, a subfolder of the Models folder (created on the first
-save). The JSON is the full record — the solved conditions, every coefficient and the whole GZ
-curve — and follows `references/kayak_analyzer_solver.json`; the CSV is the same numbers as one
-flat table (`section,heel_deg,key,value,unit`). On the desktop both are written to that folder; in
-the browser they are downloads. Nothing is saved on its own — the app keeps no run history.
+**Saving a run**
 
-**Settings window** (the gear on the rail): water (fresh/salt), units (metric/imperial), the
-default conditions every session and every empty Compare slot starts from, and the desktop STL
-dialog's start folder. Nothing there re-solves by itself — a change is taken up by the next solve.
+**Save JSON** and **Save CSV** in the results panel export the solved answer.
 
-**Compare** — two hulls side by side in one tab
+- The JSON file is the full record: solved conditions, every coefficient and the complete GZ
+  curve, following `references/kayak_analyzer_solver.json`.
+- The CSV is the same data as one flat table with the columns
+  `section,heel_deg,key,value,unit`.
+- On the desktop both go to `<Models folder>/Kayak Analyzer runs/<file>` (the folder is created on
+  the first save). Saving fails if no Models folder is set; choose one under Settings → Files. In a
+  browser tab they download instead, except on a plain-HTTP page where the model hash cannot be
+  computed and saving is disabled.
+- Nothing is saved automatically. The app keeps no run history.
 
-- Two slots, each with its own solver worker, so editing one never cancels the other
-- One shared waterline: whichever hull is deeper floats lower
-- A difference block: the headline metrics of both hulls side by side, with the verdict spelled out
+**Compare tab**
+
+Load two hulls side by side:
+
+- Each slot has its own solver worker, so editing one never cancels the other's solve
+- Both hulls share one waterline: the deeper hull floats lower
+- A Difference block puts the headline metrics next to each other with a plain-language verdict
+
+**Settings**
+
+The gear on the left rail opens the settings window:
+
+- **General**: water type (fresh or salt), units (metric or imperial), and the default conditions
+- **Appearance**: theme (dark or black) and reduce motion
+- **Files**: the Models folder, used as the start folder for the native STL dialog and as the
+  destination for saved runs
+
+Default conditions are pushed live into the Analyze form and both Compare slots as you edit them.
+A loaded Compare slot re-solves at the new values after a short debounce; in Analyze the last
+result is marked out of date until you press Calculate again. Water applies to the next solve on
+a loaded hull (empty Compare slots pick it up at once). Units are display-only: switching them
+re-spells the form and results immediately and never changes the solve. Theme and reduce motion
+apply immediately.
 
 ## Coordinates and units
 
-Internal geometry is **Z-up, X = length (bow = +X), Y = beam**, in **millimetres**. Trim is
-positive bow-up; heel is positive when the **−Y side goes down**. Fresh water: 1 kg = 1 L =
-1,000,000 mm³.
+Internal geometry is Z-up, with X along the length (bow at +X), Y across the beam, and all
+distances in millimetres. Trim is positive bow-up. Heel is positive when the −Y side goes down.
 
-Some STLs are mirrored on load, so the sign of Y is not stable between files. Don't depend on it —
-in particular, don't read "starboard" as a fixed label; the −Y-side framing is the one that always
-holds.
+Fresh water is the default: 1 kg = 1 L = 1,000,000 mm³. Salt water is 1025 kg/m³.
 
-## Scripts
+Some STLs end up mirrored on load, so the sign of Y is not stable between files. Do not read
+"starboard" as a fixed side; the −Y phrasing is the one that always holds.
 
-| Command                 | What it does                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------- |
-| `npm run dev`           | Vite dev server                                                                   |
-| `npm run build`         | Typecheck (`tsc -b`) then production build                                        |
-| `npm run preview`       | Serve the production build                                                        |
-| `npm run typecheck`     | Types only, no emit — covers `src`, `vite.config.ts` and `tests`                  |
-| `npm test`              | The thirty assertion suites - see [tests/README.md](tests/README.md)              |
-| `npm run test:print`    | Diagnostic scripts that only print numbers                                        |
-| `npm run ci`            | The full gate: typecheck → Biome (format + lint) → `npm test` → production build  |
-| `npm run tauri dev`     | The desktop app in dev mode (needs the Rust toolchain)                            |
-| `npm run tauri build`   | The app binary only — Tauri's bundler is off, see `npm run installer`             |
-| `npm run installer`     | The Windows setup `.exe` (Inno Setup), in `src-tauri/target/release/bundle/inno/` |
-| `npm run installer:art` | Re-renders the installer's welcome artwork from `src-tauri/installer/wizard.html` |
+## Development
 
-`npm test` needs `tests/test-kayak.stl`, which is committed to the repo.
+Prerequisites: Node.js (with npm) for both builds. Building the desktop app also needs the Rust
+toolchain (Rust 1.80+), and `npm run installer` needs Inno Setup 6.7 or newer.
 
-Formatting and linting are enforced by [Biome](https://biomejs.dev) (`biome.json`): single
-quotes, no semicolons, space indent, 100-col lines. `npm run ci` checks that everything conforms;
-`npm exec -- biome check --write .` applies fixes to touched files. Text files are LF in the repo
-and worktree (`.gitattributes`), which keeps the Biome line-ending check quiet.
+```bash
+npm install
+npm run dev
+```
 
-### On Windows
+On Windows PowerShell, use `npm.cmd` instead of `npm` (the `.ps1` shim is blocked by the default
+execution policy). `npx` is blocked the same way, so run tools through npm, for example
+`npm.cmd exec -- tsx tests/verify-analytic.ts`.
 
-- `npm.ps1` is blocked by the machine's execution policy — invoke npm as **`npm.cmd`**
-  (`npm.cmd run ci`). `npx` is blocked too: run tools through npm, e.g.
-  `npm.cmd exec -- tsx tests/verify-analytic.ts`.
-- PowerShell 5.1's `Get-Content` defaults to the ANSI code page, so UTF-8 punctuation comes out as
-  mojibake. Read files with `Get-Content -Encoding UTF8`; the files on disk are correct.
-- `npm test` runs 80 cases with only the committed mesh, and 240 when the optional local hulls are
-  present. Point `KAYAK_LOCAL_HULL_DIR` at the folder holding them (default: `~/Downloads`). CI
-  never has them, so CI always runs the 80-case set.
+### Scripts
+
+| Command                 | What it does                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `npm run dev`           | Vite dev server                                                                 |
+| `npm run build`         | Typecheck (`tsc -b`) then production build                                      |
+| `npm run preview`       | Serve the production build                                                      |
+| `npm run typecheck`     | Types only, no emit. Covers `src`, `vite.config.ts` and `tests`                 |
+| `npm test`              | All 30 assertion suites. See [tests/README.md](tests/README.md)                 |
+| `npm run test:suites`   | The same suites, serially                                                       |
+| `npm run test:print`    | Diagnostic scripts that only print numbers                                      |
+| `npm run ci`            | Full gate: typecheck, Biome, `npm test`, production build                       |
+| `npm run tauri dev`     | Desktop app in dev mode (needs Rust)                                            |
+| `npm run tauri build`   | App binary only. Tauri's bundler is off; packaging is `npm run installer`       |
+| `npm run installer`     | Windows setup `.exe` via Inno Setup, output under `src-tauri/target/release/`   |
+| `npm run installer:art` | Re-renders the installer welcome artwork from `src-tauri/installer/wizard.html` |
+
+Formatting and linting use [Biome](https://biomejs.dev) (`biome.json`): single quotes, no
+semicolons, space indent, 100-column lines. `npm run ci` checks everything; to fix the files you
+touched, run `npm.cmd exec -- biome check --write <files>`. Text files stay LF in the repo and the
+worktree (`.gitattributes`).
+
+### Tests
+
+`npm test` runs the 30 `verify-*` assertion suites in parallel and stops at the first failure. It
+needs `tests/test-kayak.stl`, which is committed.
+
+With only that mesh, 80 cases run. If `KAYAK_LOCAL_HULL_DIR` points at a folder of extra hulls
+(default `~/Downloads`) and some are present, that grows to 240 cases. CI never has those hulls,
+so CI runs the 80-case set. `tests/README.md` lists what each suite checks.
+
+`test-*.ts` scripts under `test:print` are different: they only print numbers and always exit 0,
+so read their output rather than trusting the exit code.
+
+On PowerShell 5.1, `Get-Content` defaults to the ANSI code page and UTF-8 punctuation looks like
+mojibake. Pass `-Encoding UTF8`; the files on disk are fine.
 
 ## Known limitations
 
-- **KG defaults to 280 mm** above the keel. Weight, LCG and KG all have UI controls, but the
-  default is an assumption — set KG to the paddler's actual height before trusting an absolute GM.
-- A solve takes a few seconds on a 12,000-triangle mesh — the trim sweep evaluates ~1000
-  waterplane planes. It is correct, not fast.
+- **KG defaults to 280 mm** above the keel. Weight, LCG and KG all have controls, but the default
+  is an assumption. Set KG to the paddler's actual height before trusting an absolute GM.
+- A solve takes a few seconds on a 12,000-triangle mesh.
 - Hulls must be watertight with a closed deck. Open or partial sections cannot float and the
   solver rejects them.
-- The Windows installer is **unsigned**, so its first launch shows a SmartScreen warning. Only
-  matters for machines other than the build machine's.
-- The numbers are static hydrostatics: no waves, no dynamics, no structural check.
+- The Windows installer is unsigned; see the SmartScreen note above.
+- This is static hydrostatics only: no waves, no dynamics and no structural checks.
 
-## Layout
+## Project layout
 
 ```
-src/main.tsx                  React entry: mounts <App />
-src/App.tsx                   the app shell: upload, solve flow, tabs, settings window
-src/lib/geometry.ts           mesh utilities, orientation, decimation, section measurement
-src/lib/hydrostatics.ts       the solver: clipping, coefficients, stability, trim sweep
-src/lib/gz-marks.ts           GZ curve marks: peak, AVS, end-tip warning predicate
-src/lib/format.ts             number formatting helpers
-src/lib/viewer-conventions.ts solver -> Three.js sign translation (trim, heel)
-src/lib/viewer-context.ts     WebGL context-loss recovery seam
-src/lib/inputs.ts             input parsing, bounds, validation, the launch seed, scale notices
-src/lib/units.ts              the unit system — display only, never fed back to the solver
-src/lib/settings.ts           the settings bag: water, units, default conditions, models path
-src/lib/analysis-currency.ts  the out-of-date indicator on the Calculate button
-src/lib/host.ts               the desktop seam: native STL dialog, settings store on disk
-src/lib/solver-worker.ts      the solve off the main thread
-src/lib/solver-fleet.ts       the parallel trim sweep + GZ curve (nested workers, serial fallback)
-src/lib/fleet-worker.ts       the per-job entry the nested workers run
-src/lib/solver-client.ts      SolverClient: one worker at a time, progress, cancel
-src/lib/solve-params.ts       the app's sweep constants, shared by the home solve and Compare slots
-src/lib/model-hash.ts         SHA-256 of an STL's raw bytes — the mesh's identity across rescales
-src/lib/export-run.ts         the run export: the solved answer as a schema-conforming JSON record and a flat CSV, plus the save gate — pure text, no host
-src/lib/compare.ts            the Compare slot rules: conditions, live-answer currency, captions
-src/lib/compare-difference.ts the Difference block: metrics, bar scaling, verdict
-src/lib/slot-solver.ts        one solve session per Compare slot, each on its own worker
-src/lib/settings-overlay.ts   the settings window's dismissal and focus rules
-src/components/               Viewer3D, AnalyzeStage, ConditionsPanel, ResultsPanel, GzChart,
-                              CompareView + its slot/table/chart/difference/stage, Upload, Rail,
-                              SettingsPanel, SettingsOverlay, UnitsProvider, Switch
-src-tauri/                    the desktop shell: Rust main.rs, the settings commands, bundle config
-src-tauri/installer/          the Windows installer: Inno Setup script, artwork, render + build scripts
-tests/                        thirty assertion suites + diagnostic scripts + the test mesh
-references/                   the saved-run schema for the results panel's save
+src/main.tsx                   React entry, mounts <App />
+src/App.tsx                    app shell: upload, solve flow, tabs, settings window
+src/index.css                  Tailwind entry and theme tokens
+src/lib/geometry.ts            mesh utilities, orientation, decimation, section measurement
+src/lib/hydrostatics.ts        the solver: clipping, coefficients, stability, trim sweep
+src/lib/gz-marks.ts            GZ curve marks: peak, AVS, end-tip warning predicate
+src/lib/format.ts              number formatting helpers
+src/lib/viewer-conventions.ts  solver to Three.js sign translation (trim, heel)
+src/lib/viewer-context.ts      WebGL context-loss recovery seam
+src/lib/inputs.ts              input parsing, bounds, validation, launch seed, scale notices
+src/lib/units.ts               display units only, never fed back into the solver
+src/lib/settings.ts            settings bag: water, units, defaults, theme, reduce motion, models path
+src/lib/analysis-currency.ts   out-of-date indicator on the Calculate button
+src/lib/host.ts                desktop seam: native STL dialog, settings store, run saving
+src/lib/app-version.ts         build version from package.json
+src/lib/solver-worker.ts       solve off the main thread
+src/lib/solver-fleet.ts        parallel trim sweep and GZ curve, serial fallback
+src/lib/fleet-worker.ts        per-job entry for the nested workers
+src/lib/solver-client.ts       SolverClient: one worker at a time, progress, cancel
+src/lib/solve-params.ts        app sweep constants shared by home solve and Compare slots
+src/lib/model-hash.ts          SHA-256 of an STL's raw bytes
+src/lib/export-run.ts          JSON/CSV run export and its save gate (pure text, no host)
+src/lib/compare.ts             Compare slot rules: conditions, live-answer currency, captions
+src/lib/compare-difference.ts  Difference block: metrics, bar scaling, verdict
+src/lib/slot-solver.ts         one solve session per Compare slot, each on its own worker
+src/lib/settings-overlay.ts    settings window dismissal and focus rules
+src/components/                Viewer3D, AnalyzeStage, ConditionsPanel, ResultsPanel, GzChart,
+                               CompareView and its parts, Upload, Rail, SettingsPanel,
+                               SettingsOverlay, UnitsProvider, Switch, SlotPanel
+src-tauri/                     desktop shell: Rust main.rs, settings commands, bundle config
+src-tauri/installer/           Windows installer: Inno Setup script, artwork, build scripts
+tests/                         30 assertion suites, diagnostic scripts, the committed test mesh
+references/                    saved-run JSON schema
 ```
