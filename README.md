@@ -182,10 +182,4 @@ src-tauri/                    the desktop shell: Rust main.rs, the settings comm
 src-tauri/installer/          the Windows installer: Inno Setup script, artwork, render + build scripts
 tests/                        thirty assertion suites + diagnostic scripts + the test mesh
 references/                   five target schemas for saved runs; one has a producer (the results panel's save)
-docs/notes/tauri-port.md      the desktop port decision brief and its verification table
-.opencode/skills/             vendored third-party agent skill packs (MIT) — not part of the app
 ```
-
-`.opencode/skills/` is **not** built, **not** shipped and **not** covered by Biome or the
-typecheck. The skill packs are upstream content: the `threejs-*` ones are by OpenAEC-Foundation,
-`naval-architect` by K-Dense. Do not treat them as application code.
