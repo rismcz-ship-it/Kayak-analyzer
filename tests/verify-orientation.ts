@@ -6,6 +6,9 @@
 //
 //   - Z-up, X = LOA, Y = beam, Z = depth, with bow/stern NOT guessed: the end
 //     the uploaded mesh puts at +X is the end the app reports as the bow
+//   - the Y sign is not fixed: an odd axis permutation mirrors Y (and only Y)
+//     so the mapping stays a proper rotation with winding preserved; port and
+//     starboard swap with the permutation, so nothing may depend on Y's sign
 //   - trim + = bow UP (marine convention)
 //   - heel + = the -Y side goes down
 //   - the viewer's rotation angles are the translation of the solver's
@@ -106,6 +109,165 @@ console.log('=== 1. axis convention: X = LOA, Y = beam, Z = depth ===')
 
   // On the committed hull the same contract shows up as the freeboard labels
   // below (the bow and stern freeboards swapped when the flip was live).
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n=== 1b. signed-permutation matrix: 48 input frames on one hull ===')
+{
+  // Which STL axes an exporter happens to write is arbitrary: any of the 6
+  // axis orders and 8 sign combinations is a legal file. Whatever arrives,
+  // autoOrientToZUp must land X = longest, Y = beam, Z = depth, deck up,
+  // outward winding intact — and it must NOT rotate the length axis, since
+  // the end the mesh puts at +X is the bow this app reports.
+  //
+  // The hull is deliberately asymmetric: extents 200 x 100 x 60 mm, a unique
+  // bow tip P at +X, a unique keel point K at z = 0, and more vertex weight
+  // on the deck (vertex mean z = 40 mm against a bounding-box centre at
+  // 30 mm), so the deck-up test has a real answer in every frame.
+  const hull: [number, number, number][] = [
+    [100, 0, 60], // P — bow tip and deck high point
+    [-100, -50, 50], // A
+    [-100, 50, 50], // B
+    [-100, 0, 0], // K — keel
+  ]
+  // Outward-wound tetrahedron faces: PBA, PAK, PKB, ABK.
+  const faces = [
+    [0, 2, 1],
+    [0, 1, 3],
+    [0, 3, 2],
+    [1, 2, 3],
+  ]
+  const axes = ['x', 'y', 'z'] as const
+  type Axis = (typeof axes)[number]
+  const perms: [Axis, Axis, Axis][] = [
+    ['x', 'y', 'z'],
+    ['x', 'z', 'y'],
+    ['y', 'x', 'z'],
+    ['y', 'z', 'x'],
+    ['z', 'x', 'y'],
+    ['z', 'y', 'x'],
+  ]
+  const axisIndex = (a: Axis) => axes.indexOf(a)
+  const parity = (perm: [Axis, Axis, Axis]) => {
+    let inversions = 0
+    for (let i = 0; i < 3; i++) {
+      for (let j = i + 1; j < 3; j++) {
+        if (axisIndex(perm[i]) > axisIndex(perm[j])) inversions++
+      }
+    }
+    return inversions % 2
+  }
+
+  let cases = 0
+  const bad: Record<string, string> = {}
+  const noteBad = (property: string, detail: string) => {
+    if (!(property in bad)) bad[property] = detail
+  }
+  let yawedBowX = 0
+  let yawedPz = 0
+  let yawedKz = 0
+
+  for (const perm of perms) {
+    for (let signBits = 0; signBits < 8; signBits++) {
+      const signs = [signBits & 1 ? -1 : 1, signBits & 2 ? -1 : 1, signBits & 4 ? -1 : 1]
+      const tag = `${perm.join('')} ${signs.join(',')}`
+      // A reflection (det = -1) is written with reversed triangle winding, the
+      // way an exporter that mirrored a solid would: normals stay outward and
+      // the signed volume stays positive.
+      const det = (parity(perm) === 0 ? 1 : -1) * signs[0] * signs[1] * signs[2]
+      const tris = det < 0 ? faces.map(([a, b, c]) => [a, c, b]) : faces
+      const flat: number[] = []
+      const slotOfId = new Map<number, number>()
+      let slot = 0
+      for (const tri of tris) {
+        for (const id of tri) {
+          const v = hull[id]
+          flat.push(
+            v[axisIndex(perm[0])] * signs[0],
+            v[axisIndex(perm[1])] * signs[1],
+            v[axisIndex(perm[2])] * signs[2],
+          )
+          slotOfId.set(id, slot)
+          slot++
+        }
+      }
+      // signBits starts at 1 so the all-positive frame is included too.
+      const positions = new Float32Array(flat)
+      cases++
+
+      // Sanity: the constructed input itself is closed and outward-wound.
+      if (signedVolumeMm3(positions) <= 0) noteBad('winding', `${tag} input inverted`)
+
+      autoOrientToZUp(positions)
+      const b = computeBounds(positions)
+      if (
+        Math.abs(b.size.x - 200) > 1e-3 ||
+        Math.abs(b.size.y - 100) > 1e-3 ||
+        Math.abs(b.size.z - 60) > 1e-3
+      ) {
+        noteBad('extent', `${tag} -> ${b.size.x} x ${b.size.y} x ${b.size.z}`)
+      }
+      const volume = signedVolumeMm3(positions)
+      if (volume <= 0 || Math.abs(volume - 500000 / 3) > 1e-3) {
+        noteBad('winding', `${tag} -> signed volume ${volume}`)
+      }
+      const pSlot = slotOfId.get(0) ?? 0
+      const kSlot = slotOfId.get(3) ?? 0
+      const pz = positions[pSlot * 3 + 2]
+      const kz = positions[kSlot * 3 + 2]
+      if (!(pz > kz)) noteBad('deck', `${tag} -> P z ${pz}, K z ${kz}`)
+
+      // The length axis is never negated: the input coordinate along the
+      // longest input axis is the output X (no bow/stern swap).
+      const expectedBowX = 100 * signs[perm.indexOf('x')]
+      if (Math.abs(positions[pSlot * 3] - expectedBowX) > 1e-3) {
+        noteBad('lengthAxis', `${tag} -> P x ${positions[pSlot * 3]}, expected ${expectedBowX}`)
+      }
+
+      if (perm[0] === 'x' && perm[1] === 'y' && perm[2] === 'z' && signs.join(',') === '-1,-1,1') {
+        yawedBowX = positions[pSlot * 3]
+        yawedPz = pz
+        yawedKz = kz
+      }
+
+      const snapshot = new Float32Array(positions)
+      const secondNote = autoOrientToZUp(positions)
+      let unchanged = true
+      for (let i = 0; i < positions.length; i++) {
+        if (positions[i] !== snapshot[i]) unchanged = false
+      }
+      if (secondNote !== 'Already X-length · Y-beam · Z-up' || !unchanged) {
+        noteBad('idempotent', `${tag} -> "${secondNote}" unchanged=${unchanged}`)
+      }
+    }
+  }
+
+  check(
+    `all ${cases} signed permutations land L > B > D on X/Y/Z`,
+    !bad.extent,
+    bad.extent ?? '200 x 100 x 60 mm',
+  )
+  check(
+    `all ${cases} keep outward winding (signed volume > 0)`,
+    !bad.winding,
+    bad.winding ?? `${(500000 / 3).toFixed(1)} mm³`,
+  )
+  check(`all ${cases} come back deck-up (bow tip above keel)`, !bad.deck, bad.deck ?? 'P.z > K.z')
+  check(
+    `all ${cases} leave the length axis un-negated (no bow flip)`,
+    !bad.lengthAxis,
+    bad.lengthAxis ?? 'P.x = +100 or -100 as entered',
+  )
+  check(
+    `all ${cases} are idempotent on a second pass`,
+    !bad.idempotent,
+    bad.idempotent ?? '"Already X-length · Y-beam · Z-up"',
+  )
+  check(
+    'a 180° yawed hull stays yawed at -X (bow/stern not swapped back)',
+    yawedBowX < 0 && yawedPz > yawedKz,
+    `yawed bow x ${yawedBowX.toFixed(1)}, P z ${yawedPz.toFixed(1)} > K z ${yawedKz.toFixed(1)}`,
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +530,24 @@ function bowRegionMeanZ(p: Float32Array): number {
     n++
   }
   return sum / Math.max(n, 1)
+}
+
+/** Signed volume by the divergence theorem; positive = outward winding. */
+function signedVolumeMm3(p: Float32Array): number {
+  let sum = 0
+  for (let i = 0; i < p.length; i += 9) {
+    const ax = p[i]
+    const ay = p[i + 1]
+    const az = p[i + 2]
+    const bx = p[i + 3]
+    const by = p[i + 4]
+    const bz = p[i + 5]
+    const cx = p[i + 6]
+    const cy = p[i + 7]
+    const cz = p[i + 8]
+    sum += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+  }
+  return sum / 6
 }
 
 /** Mean Z of the vertices on the +Y side and on the -Y side. */

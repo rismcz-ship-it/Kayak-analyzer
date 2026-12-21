@@ -42,11 +42,11 @@ async function test() {
     `maxX (solver bow): ${bounds1.max.x.toFixed(1)}, minX (solver stern): ${bounds1.min.x.toFixed(1)}`,
   )
 
-  // Check volume centroid vs geometric centroid for bow detection
+  // Volume centroid is informational only: auto-orient does NOT use it to
+  // decide which end is the bow (the mesh's +X is the bow as entered).
   const vol = computeVolumeAndCentroid(positions1)
   console.log(`Volume centroid X: ${vol.centroid.x.toFixed(1)}`)
   console.log(`Geometric center X: ${bounds1.center.x.toFixed(1)}`)
-  console.log(`Bow detection would flip: ${vol.centroid.x > bounds1.center.x ? 'YES' : 'NO'}`)
 
   // Run solver
   const trim1 = solveTrim(positions1, 75)
@@ -54,8 +54,8 @@ async function test() {
   console.log(`LCG X: ${trim1.lcg.x.toFixed(1)}, LCB X: ${trim1.lcb.x.toFixed(1)}`)
   console.log(`Offset: ${trim1.lcbLcgOffsetMm.toFixed(1)} mm`)
 
-  // Test 2: Auto Orient + Bow Flip
-  console.log('\n=== AUTO ORIENT + BOW FLIP ===')
+  // Test 2: Auto Orient + explicit 180° rotation (the only way to swap ends)
+  console.log('\n=== AUTO ORIENT + 180° ROTATION (EXPLICIT END SWAP) ===')
   const positions2 = new Float32Array(positions)
   autoOrientToZUp(positions2)
   applyRotateZ180(positions2)
