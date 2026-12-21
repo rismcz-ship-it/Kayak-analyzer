@@ -1,22 +1,11 @@
-# Hermes agent internals (not part of school project)
+# Local-only notes, design records and agent workspaces (not part of the
+# published repository): docs/, agent skills, scratch plan workspaces, and
+# local worktrees all stay out of Git.
+docs/
+.opencode/
 .hermes/
-
-# OpenCode agent internals — the agent's own GENERAL-purpose skills, not this
-# project's. The project-scoped packs under .opencode/skills/ (threejs-*,
-# computational-geometry, naval-architect) are deliberately tracked and
-# documented in AGENTS.md as vendored third-party content (MIT), so ignore the
-# general packs by name and never the directory: a blanket .opencode/ rule
-# contradicts 61 tracked files, and a future project-scoped pack would be
-# silently ignored the first time it landed here.
-.opencode/skills/frontend-design/
-.opencode/skills/unslop/
-
-# Third-party transcripts kept for reference only (YouTube downloads).
-# They are other people's content and do not belong in this repository.
-docs/kole-jain-transcripts/
-
-# Superpowers plan workspaces (inline-execution scratch, likes .gitkeep-free)
 .superpowers/
+.worktrees/
 
 # Node / Vite
 node_modules/

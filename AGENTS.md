@@ -88,7 +88,7 @@ the same three `noEmit` programs the gate had just checked. `npm run build` keep
 
 - `src/App.tsx` — app shell: upload, inputs, calculate, tabs, settings window (open + focus return). `src/components/` — UI. `src/lib/` — solver and seams: `geometry.ts` (mesh, orientation, decimation), `hydrostatics.ts` (solver), `viewer-conventions.ts` / `viewer-context.ts`, `inputs.ts`, `units.ts`, `settings.ts`, `host.ts`, `solver-worker.ts` / `solver-fleet.ts` / `fleet-worker.ts` / `solver-client.ts`, `export-run.ts`, `compare.ts` / `compare-difference.ts`, `slot-solver.ts`, `settings-overlay.ts`; helpers incl. `format.ts`, `gz-marks.ts`, `analysis-currency.ts`, `model-hash.ts`, `solve-params.ts`.
 - `tests/` — assertion suites, print harnesses, `run-suites.mjs`, committed mesh; `tests/README.md` is the full inventory. `references/` — five JSON schemas. `src-tauri/` — desktop shell and `installer/`.
-- `.opencode/skills/` — vendored third-party agent skill packs (MIT), **not** built, shipped, or covered by Biome/typecheck: `threejs-*` and `computational-geometry` by OpenAEC-Foundation, `naval-architect` by K-Dense. Do not treat them as application code or "fix" their contents to match the repo. Only these project-scoped packs are tracked; the general-purpose packs (`frontend-design`, `unslop`) are ignored **by name** in `.gitignore` — never ignore the directory, or a new project-scoped pack would be silently ignored.
+- `docs/` and `.opencode/` — local-only notes, design records and agent skill packs, ignored by `.gitignore` and not tracked. They are not built, shipped, or covered by Biome/typecheck; do not treat them as application code or "fix" their contents to match the repo.
 
 ## Keep it simple
 
