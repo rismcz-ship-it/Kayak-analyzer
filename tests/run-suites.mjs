@@ -19,7 +19,7 @@
 // Run: node tests/run-suites.mjs  (or plain `npm test`, which calls this)
 
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,6 +32,30 @@ for (const part of pkg.scripts['test:suites'].split('&&')) {
   const m = /tsx\s+tests\/(\S+\.tsx?)/.exec(part)
   if (!m) throw new Error(`cannot parse a suite out of: ${part.trim()}`)
   suites.push(m[1])
+}
+
+// Registration preflight: the list is read from package.json so it cannot
+// drift from what runs, and this guards the drift that actually bites — a
+// verify-* file on disk that nobody registered (so the run stays green
+// without ever executing it), a registered name that no longer exists, or a
+// duplicate entry running a suite twice.
+const duplicates = suites.filter((name, i) => suites.indexOf(name) !== i)
+const missingOnDisk = suites.filter((name) => !existsSync(join(root, 'tests', name)))
+const registered = new Set(suites)
+const unregistered = readdirSync(join(root, 'tests'))
+  .filter((file) => /^verify-.*\.tsx?$/.test(file) && !registered.has(file))
+  .sort()
+if (duplicates.length > 0 || missingOnDisk.length > 0 || unregistered.length > 0) {
+  const problems = [
+    duplicates.length > 0 ? `duplicates: ${duplicates.join(', ')}` : '',
+    missingOnDisk.length > 0 ? `missing files: ${missingOnDisk.join(', ')}` : '',
+    unregistered.length > 0 ? `unregistered verify suites: ${unregistered.join(', ')}` : '',
+  ].filter(Boolean)
+  console.error(
+    `suite registration preflight failed (${problems.join('; ')}) — ` +
+      'register in package.json "test:suites"',
+  )
+  process.exit(1)
 }
 
 // 12, not 6: with thirty suites the stage is bounded by TOTAL work / workers,
