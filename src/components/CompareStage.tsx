@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { TrimSolveResult } from '../lib/hydrostatics'
+import type { ViewCubeFaceId } from '../lib/view-cube'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
 import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh } from './Upload'
+import ViewCube, { createViewCubeController, type ViewCubeController } from './ViewCube'
 import {
   applySharedWaterSurface,
   applySlotResultToScene,
@@ -169,6 +171,11 @@ export default function CompareStage({
 }: CompareStageProps) {
   const { lengthMm, volumeLiters } = useUnits()
   const mountRef = useRef<HTMLDivElement>(null)
+  const cubeRef = useRef<HTMLDivElement>(null)
+  const viewCubeRef = useRef<ViewCubeController | null>(null)
+  const handleSelectFace = useCallback((face: ViewCubeFaceId) => {
+    viewCubeRef.current?.snapTo(face)
+  }, [])
   // A WebGL-less machine (blocklisted driver, WebGL disabled, no GPU) makes the
   // construction below throw, and an unguarded one left this stage entirely
   // blank - so the mount pass reports it here and the JSX answers in one line.
@@ -214,6 +221,7 @@ export default function CompareStage({
   const fitView = useCallback(() => {
     const built = sceneRef.current
     if (!built) return
+    viewCubeRef.current?.cancel()
     built.scene.updateMatrixWorld(true)
     const union = new THREE.Box3()
     for (const slot of slotsRef.current) {
@@ -257,6 +265,8 @@ export default function CompareStage({
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
+    const viewCube = createViewCubeController(camera, controls)
+    viewCubeRef.current = viewCube
 
     // Registered only once a renderer exists, and removed first in the teardown
     // below. `preventDefault` (inside the seam) is what keeps the context
@@ -341,6 +351,7 @@ export default function CompareStage({
     const loop = () => {
       raf = requestAnimationFrame(loop)
       controls.update()
+      viewCube.update(performance.now(), cubeRef.current)
       renderer.render(scene, camera)
       // A frame drew, so the last recovery survived: the guard counts losses with
       // no successful frame between them (see createRecoveryGuard).
@@ -352,6 +363,8 @@ export default function CompareStage({
       stopWatching()
       cancelAnimationFrame(raf)
       ro.disconnect()
+      viewCube.dispose()
+      viewCubeRef.current = null
       controls.dispose()
       // Retire whatever slots are still mounted. The slot-build effect has no
       // cleanup of its own (a rebuild disposes its predecessor), so without
@@ -473,6 +486,8 @@ export default function CompareStage({
             camera outlive every mesh and every result, and a canvas that
             appeared only with a hull would need its whole scene built twice. */}
         <div ref={mountRef} role="img" aria-label={caption} className="absolute inset-0" />
+
+        {!glFailed && !empty && <ViewCube cubeRef={cubeRef} onSelectFace={handleSelectFace} />}
 
         {/*
           No labels over the picture: which hull is which is already said in

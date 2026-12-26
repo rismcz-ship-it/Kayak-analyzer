@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BufferAttribute, BufferGeometry, Group, Line, Mesh } from 'three'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { ViewCubeFaceId } from '../lib/view-cube'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
 import { viewerHeelDeg, viewerTrimDeg } from '../lib/viewer-conventions'
+import ViewCube, { createViewCubeController, type ViewCubeController } from './ViewCube'
 
 interface Viewer3DProps {
   geometry: BufferGeometry
@@ -425,7 +427,12 @@ export default function Viewer3D({
   pivot = null,
 }: Viewer3DProps) {
   const mountRef = useRef<HTMLDivElement>(null)
+  const cubeRef = useRef<HTMLDivElement>(null)
+  const viewCubeRef = useRef<ViewCubeController | null>(null)
   const refsRef = useRef<ViewerRefs | null>(null)
+  const handleSelectFace = useCallback((face: ViewCubeFaceId) => {
+    viewCubeRef.current?.snapTo(face)
+  }, [])
   // A WebGL-less machine (blocklisted driver, WebGL disabled, no GPU) makes the
   // mount pass's renderer construction throw, and an unguarded one took the
   // whole app down with it - so the pass reports it here and the JSX answers
@@ -481,6 +488,8 @@ export default function Viewer3D({
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
+    const viewCube = createViewCubeController(camera, controls)
+    viewCubeRef.current = viewCube
 
     // Registered only once a renderer exists, and removed first in the teardown
     // below. `preventDefault` (inside the seam) is what keeps the context
@@ -642,6 +651,7 @@ export default function Viewer3D({
     const loop = () => {
       raf = requestAnimationFrame(loop)
       controls.update()
+      viewCube.update(performance.now(), cubeRef.current)
       renderer.render(scene, camera)
       // A frame drew, so the last recovery survived: the guard counts losses with
       // no successful frame between them (see createRecoveryGuard).
@@ -653,6 +663,8 @@ export default function Viewer3D({
       stopWatching()
       cancelAnimationFrame(raf)
       ro.disconnect()
+      viewCube.dispose()
+      viewCubeRef.current = null
       controls.dispose()
       mesh.material.dispose()
       hullGroup.remove(mesh)
@@ -695,6 +707,7 @@ export default function Viewer3D({
 
   return (
     <div ref={mountRef} className="relative h-full min-h-0 w-full overflow-hidden rounded-lg">
+      {!glFailed && <ViewCube cubeRef={cubeRef} onSelectFace={handleSelectFace} />}
       {glFailed && (
         <p className="absolute inset-0 grid place-items-center px-3 text-center text-xs text-zinc-500">
           WebGL is unavailable here, so the hull cannot be drawn — every number in the results is
