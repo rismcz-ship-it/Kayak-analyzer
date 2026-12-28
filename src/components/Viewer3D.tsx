@@ -5,7 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { ViewCubeFaceId } from '../lib/view-cube'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
 import { viewerHeelDeg, viewerTrimDeg } from '../lib/viewer-conventions'
-import ViewCube, { createViewCubeController, type ViewCubeController } from './ViewCube'
+import ViewCubeA11y, { createViewCubeController, type ViewCubeController } from './ViewCube'
 
 interface Viewer3DProps {
   geometry: BufferGeometry
@@ -427,7 +427,6 @@ export default function Viewer3D({
   pivot = null,
 }: Viewer3DProps) {
   const mountRef = useRef<HTMLDivElement>(null)
-  const cubeRef = useRef<HTMLDivElement>(null)
   const viewCubeRef = useRef<ViewCubeController | null>(null)
   const refsRef = useRef<ViewerRefs | null>(null)
   const handleSelectFace = useCallback((face: ViewCubeFaceId) => {
@@ -488,7 +487,7 @@ export default function Viewer3D({
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
-    const viewCube = createViewCubeController(camera, controls)
+    const viewCube = createViewCubeController(renderer, camera, controls)
     viewCubeRef.current = viewCube
 
     // Registered only once a renderer exists, and removed first in the teardown
@@ -651,8 +650,9 @@ export default function Viewer3D({
     const loop = () => {
       raf = requestAnimationFrame(loop)
       controls.update()
-      viewCube.update(performance.now(), cubeRef.current)
+      viewCube.update(performance.now())
       renderer.render(scene, camera)
+      viewCube.render(mount.clientWidth, mount.clientHeight)
       // A frame drew, so the last recovery survived: the guard counts losses with
       // no successful frame between them (see createRecoveryGuard).
       recoveryRef.current.onFrame()
@@ -707,7 +707,7 @@ export default function Viewer3D({
 
   return (
     <div ref={mountRef} className="relative h-full min-h-0 w-full overflow-hidden rounded-lg">
-      {!glFailed && <ViewCube cubeRef={cubeRef} onSelectFace={handleSelectFace} />}
+      {!glFailed && <ViewCubeA11y onSelectFace={handleSelectFace} />}
       {glFailed && (
         <p className="absolute inset-0 grid place-items-center px-3 text-center text-xs text-zinc-500">
           WebGL is unavailable here, so the hull cannot be drawn — every number in the results is

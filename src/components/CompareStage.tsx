@@ -6,7 +6,7 @@ import type { ViewCubeFaceId } from '../lib/view-cube'
 import { createRecoveryGuard, watchContextLoss } from '../lib/viewer-context'
 import { useUnits } from './UnitsProvider'
 import Upload, { type LoadedMesh } from './Upload'
-import ViewCube, { createViewCubeController, type ViewCubeController } from './ViewCube'
+import ViewCubeA11y, { createViewCubeController, type ViewCubeController } from './ViewCube'
 import {
   applySharedWaterSurface,
   applySlotResultToScene,
@@ -171,7 +171,6 @@ export default function CompareStage({
 }: CompareStageProps) {
   const { lengthMm, volumeLiters } = useUnits()
   const mountRef = useRef<HTMLDivElement>(null)
-  const cubeRef = useRef<HTMLDivElement>(null)
   const viewCubeRef = useRef<ViewCubeController | null>(null)
   const handleSelectFace = useCallback((face: ViewCubeFaceId) => {
     viewCubeRef.current?.snapTo(face)
@@ -265,7 +264,7 @@ export default function CompareStage({
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
-    const viewCube = createViewCubeController(camera, controls)
+    const viewCube = createViewCubeController(renderer, camera, controls)
     viewCubeRef.current = viewCube
 
     // Registered only once a renderer exists, and removed first in the teardown
@@ -351,8 +350,9 @@ export default function CompareStage({
     const loop = () => {
       raf = requestAnimationFrame(loop)
       controls.update()
-      viewCube.update(performance.now(), cubeRef.current)
+      viewCube.update(performance.now())
       renderer.render(scene, camera)
+      viewCube.render(mount.clientWidth, mount.clientHeight)
       // A frame drew, so the last recovery survived: the guard counts losses with
       // no successful frame between them (see createRecoveryGuard).
       recoveryRef.current.onFrame()
@@ -479,6 +479,12 @@ export default function CompareStage({
   const dimsB = dimensionsOf(meshB, lengthMm)
   const empty = meshA === null && meshB === null
 
+  // Keep the shared-renderer ViewCube hidden while the empty drop card is up.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: contextEpoch recreates viewCubeRef on GL recovery
+  useEffect(() => {
+    viewCubeRef.current?.setVisible(!empty)
+  }, [empty, contextEpoch])
+
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="relative min-h-0 flex-1">
@@ -487,7 +493,7 @@ export default function CompareStage({
             appeared only with a hull would need its whole scene built twice. */}
         <div ref={mountRef} role="img" aria-label={caption} className="absolute inset-0" />
 
-        {!glFailed && !empty && <ViewCube cubeRef={cubeRef} onSelectFace={handleSelectFace} />}
+        {!glFailed && !empty && <ViewCubeA11y onSelectFace={handleSelectFace} />}
 
         {/*
           No labels over the picture: which hull is which is already said in

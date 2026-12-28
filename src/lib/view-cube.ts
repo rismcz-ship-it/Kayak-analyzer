@@ -1,29 +1,21 @@
 /**
- * Pure geometry and camera math for the interactive 3D ViewCube overlay.
+ * Pure geometry and camera math for the interactive chamfered 3D ViewCube.
  *
  * Conventions (matching `src/lib/geometry.ts`, `src/lib/viewer-conventions.ts`,
  * and `Viewer3D.tsx`):
- * - World frame is Z-up: +X = BOW, -X = STERN, Y = beam, +Z = TOP (deck),
+ * - World frame is Z-up: +X = BOW, -X = STERN, +Z = TOP (deck),
  *   -Z = BOTTOM (keel).
- * - Lateral faces are labeled `+Y` and `−Y` (never PORT/STBD):
- *   `autoOrientToZUp()` mirrors Y on odd axis permutations, so left/right is
- *   not stable across uploads.
+ * - Lateral faces are labeled `RIGHT` (−Y) and `LEFT` (+Y), matching the
+ *   paddler facing forward toward BOW (+X) with head toward TOP (+Z) — the
+ *   same convention noted in `AGENTS.md`.
  * - Both viewers keep `camera.up = (0, 0, 1)`. To keep `OrbitControls` away
  *   from the zenith/nadir gimbal singularity (and keep BOW pointing right on
  *   screen), the snap directions for TOP and BOTTOM carry a tiny -Y tilt
- *   (0.057° off vertical) — invisible visually, exact for OrbitControls.
- *
- * CSS 3D handedness:
- * - Screen/CSS coordinates are (+x right, +y down, +z out of screen).
- * - A camera basis (right R, up U, back B) maps world vectors into CSS space
- *   via rows [R, -U, B], which has det = -1.
- * - Each face's natural orientation [T_right, T_down, N] also has det = -1.
- * - Inserting the fixed reflection S = diag(1, -1, 1) (where S = S^-1) makes
- *   BOTH the cube transform `M_cube = M_view * S` AND every face transform
- *   `M_face = S * [T_right, T_down, N]` proper rotations (det = +1) while
- *   keeping `M_cube * M_face = M_view * [T_right, T_down, N]`. When the camera
- *   looks straight at any face, the product is the exact 3x3 identity so text
- *   is always upright and un-mirrored.
+ *   (0.057° off vertical).
+ * - Camera transitions interpolate spherical angles (azimuth θ, polar φ) with
+ *   shortest-arc wrapping so `BOW → TOP` turns the hull horizontal smoothly
+ *   over the whole move instead of whipping 90° at the final frame, and
+ *   `BOW ↔ STERN` orbits levelly along the horizon.
  *
  * Zero React, DOM, or Three.js imports so `tests/verify-view-cube.ts` runs
  * directly under `tsx`.
@@ -35,7 +27,7 @@ export interface Vec3Tuple {
   z: number
 }
 
-export type ViewCubeFaceId = 'bow' | 'stern' | 'pos-y' | 'neg-y' | 'top' | 'bottom'
+export type ViewCubeFaceId = 'bow' | 'stern' | 'left' | 'right' | 'top' | 'bottom'
 
 export interface ViewCubeFaceSpec {
   id: ViewCubeFaceId
@@ -47,27 +39,41 @@ export interface ViewCubeFaceSpec {
   textRight: Vec3Tuple
   /** World direction along which the face label reads top → bottom. */
   textDown: Vec3Tuple
-  /**
-   * Subtle emphasis on the bow face so the user can spot the front of the hull
-   * at a glance from any 3/4 view.
-   */
+  /** Subtle accent treatment on BOW so the front of the hull reads instantly. */
   accent?: boolean
 }
 
-export interface CameraBasis {
-  /** Camera local +X (screen right), unit vector in world space. */
-  right: Vec3Tuple
-  /** Camera local +Y (screen up), unit vector in world space. */
-  up: Vec3Tuple
-  /** Camera local +Z (from target toward camera), unit vector in world space. */
-  back: Vec3Tuple
+export type ViewCubeFacetKind = 'face' | 'edge' | 'corner'
+
+export interface ViewCubeFacet {
+  id: string
+  kind: ViewCubeFacetKind
+  /** Present only for the 6 primary faces. */
+  faceId?: ViewCubeFaceId
+  /** Exact outward unit normal (also the camera snap direction for this facet). */
+  normal: Vec3Tuple
+  /** Ordered CCW vertices when viewed from outside along `normal`. */
+  vertices: readonly Vec3Tuple[]
+  /**
+   * Present only for the 6 primary faces: UV coordinates paired 1:1 with
+   * `vertices` so upright text maps cleanly onto the face texture.
+   */
+  uvs?: readonly { u: number; v: number }[]
 }
 
 /** Tiny horizontal tilt applied to TOP/BOTTOM snap directions (≈ 0.057°). */
 const POLE_TILT = 1e-3
 
 /**
- * The six faces of the ViewCube in the frozen Z-up hull frame.
+ * Default chamfered cube half-extent and bevel cut depth.
+ * Subtle 11% chamfer matches Fusion 360's ViewCube: reads unmistakably as a
+ * crisp CAD cube while keeping every edge and corner gently softened.
+ */
+export const CHAMFER_CUBE_HALF = 1.0
+export const CHAMFER_SIZE = 0.11
+
+/**
+ * The six primary faces of the ViewCube in the frozen Z-up hull frame.
  * Every face satisfies `textDown × textRight = normal`.
  */
 export const VIEW_CUBE_FACES: readonly ViewCubeFaceSpec[] = [
@@ -89,17 +95,17 @@ export const VIEW_CUBE_FACES: readonly ViewCubeFaceSpec[] = [
     textDown: { x: 0, y: 0, z: -1 },
   },
   {
-    id: 'pos-y',
-    label: '+Y',
-    ariaLabel: 'View from +Y side',
+    id: 'left',
+    label: 'LEFT',
+    ariaLabel: 'View from left (+Y)',
     normal: { x: 0, y: 1, z: 0 },
     textRight: { x: -1, y: 0, z: 0 },
     textDown: { x: 0, y: 0, z: -1 },
   },
   {
-    id: 'neg-y',
-    label: '−Y',
-    ariaLabel: 'View from −Y side',
+    id: 'right',
+    label: 'RIGHT',
+    ariaLabel: 'View from right (−Y)',
     normal: { x: 0, y: -1, z: 0 },
     textRight: { x: 1, y: 0, z: 0 },
     textDown: { x: 0, y: 0, z: -1 },
@@ -134,6 +140,18 @@ export function normalizeVec3(v: Vec3Tuple): Vec3Tuple {
   return { x: v.x / len, y: v.y / len, z: v.z / len }
 }
 
+function addVec3(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+function subVec3(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+function scaleVec3(v: Vec3Tuple, s: number): Vec3Tuple {
+  return { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
 function dotVec3(a: Vec3Tuple, b: Vec3Tuple): number {
   return a.x * b.x + a.y * b.y + a.z * b.z
 }
@@ -147,124 +165,163 @@ function crossVec3(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
 }
 
 /**
- * Unit camera direction (from target toward camera) for snapping to a face.
- * Keeps `camera.up = (0, 0, 1)` intact across all six views without hitting
- * `OrbitControls`' zenith/nadir singularity: both TOP and BOTTOM tilt by
- * `POLE_TILT` toward `-Y` so BOW (+X) stays on the right side of the screen.
+ * Ensure polygon vertices wind counter-clockwise when viewed from outside
+ * along `outwardNormal`.
  */
-export function snapDirectionForFace(id: ViewCubeFaceId): Vec3Tuple {
-  const face = getViewCubeFace(id)
-  if (id === 'top') return normalizeVec3({ x: 0, y: -POLE_TILT, z: 1 })
-  if (id === 'bottom') return normalizeVec3({ x: 0, y: -POLE_TILT, z: -1 })
-  return normalizeVec3(face.normal)
+function ensureCcw(vertices: Vec3Tuple[], outwardNormal: Vec3Tuple): Vec3Tuple[] {
+  if (vertices.length < 3) return vertices
+  const n = crossVec3(subVec3(vertices[1], vertices[0]), subVec3(vertices[2], vertices[0]))
+  if (dotVec3(n, outwardNormal) < 0) return [...vertices].reverse()
+  return vertices
 }
 
 /**
- * Extract the camera's world-space orthonormal basis from a column-major 4×4
- * `camera.matrixWorld.elements` array.
+ * Build the watertight 26-facet chamfered cube:
+ * - 6 square primary faces spanning `±f` (where `f = halfExtent - chamfer`)
+ *   at distance `±halfExtent`
+ * - 12 flat 45° edge chamfers setting every cube edge back cleanly
+ * - 8 equilateral triangular corner chamfers softening every vertex
+ *
+ * Every facet carries its exact outward unit normal and CCW vertex winding.
  */
-export function cameraBasisFromMatrix(elements: ArrayLike<number>): CameraBasis {
-  return {
-    right: { x: elements[0], y: elements[1], z: elements[2] },
-    up: { x: elements[4], y: elements[5], z: elements[6] },
-    back: { x: elements[8], y: elements[9], z: elements[10] },
+export function buildChamferedCubeFacets(
+  halfExtent: number = CHAMFER_CUBE_HALF,
+  chamfer: number = CHAMFER_SIZE,
+): ViewCubeFacet[] {
+  const h = halfExtent
+  const c = Math.max(0.01, Math.min(chamfer, halfExtent * 0.45))
+  const f = h - c
+  const facets: ViewCubeFacet[] = []
+
+  // 6 primary square faces with exact upright UVs derived from textRight/textDown.
+  for (const face of VIEW_CUBE_FACES) {
+    const center = scaleVec3(face.normal, h)
+    const rx = scaleVec3(face.textRight, f)
+    const dy = scaleVec3(face.textDown, f)
+    const tl = addVec3(subVec3(center, rx), scaleVec3(dy, -1))
+    const tr = addVec3(addVec3(center, rx), scaleVec3(dy, -1))
+    const br = addVec3(addVec3(center, rx), dy)
+    const bl = addVec3(subVec3(center, rx), dy)
+    // Because textDown × textRight = normal, (TL, BL, BR, TR) is strictly CCW.
+    facets.push({
+      id: `face:${face.id}`,
+      kind: 'face',
+      faceId: face.id,
+      normal: face.normal,
+      vertices: [tl, bl, br, tr],
+      uvs: [
+        { u: 0, v: 1 },
+        { u: 0, v: 0 },
+        { u: 1, v: 0 },
+        { u: 1, v: 1 },
+      ],
+    })
   }
+
+  // 12 flat 45° edge bevels (3 axis pairs × 4 sign combinations).
+  const signs = [-1, 1] as const
+  const makeVec = (
+    axis: number,
+    v: number,
+    otherAxis: number,
+    ov: number,
+    third: number,
+    tv: number,
+  ) => {
+    const arr = [0, 0, 0]
+    arr[axis] = v
+    arr[otherAxis] = ov
+    arr[third] = tv
+    return { x: arr[0], y: arr[1], z: arr[2] }
+  }
+  const axisNames = ['X', 'Y', 'Z'] as const
+  const pairs: readonly [number, number, number][] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 2, 0],
+  ]
+
+  for (const [a, b, free] of pairs) {
+    for (const sa of signs) {
+      for (const sb of signs) {
+        const normal = normalizeVec3(makeVec(a, sa, b, sb, free, 0))
+        const v0 = makeVec(a, sa * h, b, sb * f, free, -f)
+        const v1 = makeVec(a, sa * h, b, sb * f, free, f)
+        const v2 = makeVec(a, sa * f, b, sb * h, free, f)
+        const v3 = makeVec(a, sa * f, b, sb * h, free, -f)
+        facets.push({
+          id: `edge:${sa > 0 ? '+' : '-'}${axisNames[a]}${sb > 0 ? '+' : '-'}${axisNames[b]}`,
+          kind: 'edge',
+          normal,
+          vertices: ensureCcw([v0, v1, v2, v3], normal),
+        })
+      }
+    }
+  }
+
+  // 8 equilateral triangular corner chamfers.
+  for (const sx of signs) {
+    for (const sy of signs) {
+      for (const sz of signs) {
+        const normal = normalizeVec3({ x: sx, y: sy, z: sz })
+        const vx = { x: sx * h, y: sy * f, z: sz * f }
+        const vy = { x: sx * f, y: sy * h, z: sz * f }
+        const vz = { x: sx * f, y: sy * f, z: sz * h }
+        facets.push({
+          id: `corner:${sx > 0 ? '+' : '-'}X${sy > 0 ? '+' : '-'}Y${sz > 0 ? '+' : '-'}Z`,
+          kind: 'corner',
+          normal,
+          vertices: ensureCcw([vx, vy, vz], normal),
+        })
+      }
+    }
+  }
+
+  return facets
 }
 
 /**
- * Build a column-major 4×4 matrix (16 numbers, CSS `matrix3d` order) for the
- * rotating cube container given the camera's world-space basis.
- *
- * Equal to `rows([right, -up, back]) * diag(1, -1, 1)` so `det = +1`.
+ * Unit camera direction (from target toward camera) for snapping to any
+ * outward direction — applies `POLE_TILT` toward `-Y` only for straight
+ * zenith/nadir views so `OrbitControls` stays free of its pole singularity
+ * and BOW (+X) points right on TOP and BOTTOM.
  */
-export function viewCubeMatrix3d(basis: CameraBasis): number[] {
-  const { right: r, up: u, back: b } = basis
-  return [
-    // Column 0 (+X, unchanged by S)
-    r.x,
-    -u.x,
-    b.x,
-    0,
-    // Column 1 (+Y, negated by S)
-    -r.y,
-    u.y,
-    -b.y,
-    0,
-    // Column 2 (+Z, unchanged by S)
-    r.z,
-    -u.z,
-    b.z,
-    0,
-    // Column 3 (translation)
-    0,
-    0,
-    0,
-    1,
-  ]
+export function snapDirectionForNormal(normal: Vec3Tuple): Vec3Tuple {
+  const n = normalizeVec3(normal)
+  if (Math.hypot(n.x, n.y) < 1e-4 && Math.abs(n.z) > 0.999) {
+    return normalizeVec3({ x: 0, y: -POLE_TILT, z: Math.sign(n.z) })
+  }
+  return n
 }
 
-/**
- * Build a column-major 4×4 matrix (16 numbers, CSS `matrix3d` order) for one
- * face of the cube, shifted outward by `halfSize` pixels along its normal.
- *
- * Equal to `diag(1, -1, 1) * cols([textRight, textDown, normal])` so `det = +1`.
- */
-export function viewCubeFaceMatrix3d(face: ViewCubeFaceSpec, halfSize: number): number[] {
-  const { textRight: tr, textDown: td, normal: n } = face
-  return [
-    // Column 0 (local +x -> S * textRight)
-    tr.x,
-    -tr.y,
-    tr.z,
-    0,
-    // Column 1 (local +y -> S * textDown)
-    td.x,
-    -td.y,
-    td.z,
-    0,
-    // Column 2 (local +z -> S * normal)
-    n.x,
-    -n.y,
-    n.z,
-    0,
-    // Column 3 (translation along S * normal)
-    n.x * halfSize,
-    -n.y * halfSize,
-    n.z * halfSize,
-    1,
-  ]
+export function snapDirectionForFace(id: ViewCubeFaceId): Vec3Tuple {
+  return snapDirectionForNormal(getViewCubeFace(id).normal)
 }
 
-function fmtMatrixNum(value: number): string {
-  // Snap tiny floating-point noise to 0 so CSS strings stay compact and stable.
-  if (Math.abs(value) < 1e-6) return '0'
-  return value.toFixed(6).replace(/\.?0+$/, '')
-}
-
-export function formatMatrix3d(m: readonly number[]): string {
-  return `matrix3d(${m.map(fmtMatrixNum).join(',')})`
-}
-
-export function viewCubeTransformCss(basis: CameraBasis): string {
-  return formatMatrix3d(viewCubeMatrix3d(basis))
-}
-
-export function viewCubeFaceTransformCss(face: ViewCubeFaceSpec, halfSize: number): string {
-  return formatMatrix3d(viewCubeFaceMatrix3d(face, halfSize))
-}
-
-/** Smooth deceleration curve used when snapping the camera to a cube face. */
+/** Smooth deceleration curve used when snapping the camera to a facet. */
 export function easeOutCubic(t: number): number {
   const clamped = Math.max(0, Math.min(1, t))
   const inv = 1 - clamped
   return 1 - inv * inv * inv
 }
 
+function wrapDeltaAngle(delta: number): number {
+  let d = delta
+  while (d > Math.PI) d -= Math.PI * 2
+  while (d < -Math.PI) d += Math.PI * 2
+  return d
+}
+
 /**
- * Spherical linear interpolation between two unit direction vectors.
- * When `from` and `to` are nearly antipodal (e.g. BOW ↔ STERN), rotates around
- * a horizontal axis perpendicular to `from` and world +Z so the horizon stays
- * level instead of flipping through the zenith.
+ * Interpolate a unit direction vector on the Z-up sphere using azimuth θ
+ * (around +Z, 0 at −Y) and polar angle φ (from +Z).
+ *
+ * Compared to raw vector slerp, spherical interpolation guarantees:
+ * - `BOW → TOP` smoothly turns the kayak horizontal across the whole move
+ *   instead of whipping 90° right at the pole.
+ * - `BOW ↔ STERN` orbits levelly along the horizon with zero vertical dip.
+ * - When starting from a pole (TOP/BOTTOM), keeps the destination azimuth so
+ *   leaving a pole doesn't spin unnecessarily.
  */
 export function interpolateDirection(from: Vec3Tuple, to: Vec3Tuple, t: number): Vec3Tuple {
   const a = normalizeVec3(from)
@@ -273,48 +330,27 @@ export function interpolateDirection(from: Vec3Tuple, to: Vec3Tuple, t: number):
   if (clamped === 0) return a
   if (clamped === 1) return b
 
-  const cosTheta = Math.max(-1, Math.min(1, dotVec3(a, b)))
+  const phiA = Math.acos(Math.max(-1, Math.min(1, a.z)))
+  const phiB = Math.acos(Math.max(-1, Math.min(1, b.z)))
+  const rA = Math.hypot(a.x, a.y)
+  const rB = Math.hypot(b.x, b.y)
 
-  // Nearly identical: normalized linear blend avoids dividing by ~0.
-  if (cosTheta > 0.9999) {
-    return normalizeVec3({
-      x: a.x + (b.x - a.x) * clamped,
-      y: a.y + (b.y - a.y) * clamped,
-      z: a.z + (b.z - a.z) * clamped,
-    })
-  }
+  let thetaA = Math.atan2(a.x, -a.y)
+  const thetaB = Math.atan2(b.x, -b.y)
 
-  // Nearly antipodal: orbit around the level side axis (keeping Z upright).
-  if (cosTheta < -0.9999) {
-    const worldUp: Vec3Tuple = { x: 0, y: 0, z: 1 }
-    let tangent = crossVec3(worldUp, a)
-    const tangentLen = Math.hypot(tangent.x, tangent.y, tangent.z)
-    if (tangentLen < 1e-4) {
-      tangent = { x: 1, y: 0, z: 0 }
-    } else {
-      tangent = {
-        x: tangent.x / tangentLen,
-        y: tangent.y / tangentLen,
-        z: tangent.z / tangentLen,
-      }
-    }
-    const angle = Math.PI * clamped
-    const c = Math.cos(angle)
-    const s = Math.sin(angle)
-    return normalizeVec3({
-      x: a.x * c + tangent.x * s,
-      y: a.y * c + tangent.y * s,
-      z: a.z * c + tangent.z * s,
-    })
-  }
+  // When leaving a pole, azimuth is arbitrary — adopt the destination azimuth
+  // so the camera descends straight down a meridian. When arriving at a pole,
+  // keep the destination's POLE_TILT azimuth so the hull turns smoothly across
+  // the whole move instead of whipping 90° at t = 1.
+  if (rA < 2e-3 && rB >= 2e-3) thetaA = thetaB
 
-  const theta = Math.acos(cosTheta)
-  const sinTheta = Math.sin(theta)
-  const wA = Math.sin((1 - clamped) * theta) / sinTheta
-  const wB = Math.sin(clamped * theta) / sinTheta
+  const theta = thetaA + wrapDeltaAngle(thetaB - thetaA) * clamped
+  const phi = phiA + (phiB - phiA) * clamped
+
+  const sinPhi = Math.sin(phi)
   return normalizeVec3({
-    x: a.x * wA + b.x * wB,
-    y: a.y * wA + b.y * wB,
-    z: a.z * wA + b.z * wB,
+    x: sinPhi * Math.sin(theta),
+    y: -sinPhi * Math.cos(theta),
+    z: Math.cos(phi),
   })
 }
