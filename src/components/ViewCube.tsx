@@ -1,33 +1,37 @@
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
+  BOW_TICK_TIP_X,
   buildChamferedCubeFacets,
   CHAMFER_CUBE_HALF,
   CHAMFER_SIZE,
+  CUBE_CAM_DIST,
+  CUBE_CAM_FOV_DEG,
+  clientPointToCubeNdc,
+  computeViewCubeViewportRect,
   easeOutCubic,
   interpolateDirection,
+  RING_INNER,
+  RING_OUTER,
+  RING_Z,
   snapDirectionForFace,
   snapDirectionForNormal,
   VIEW_CUBE_FACES,
+  VIEW_CUBE_MARGIN_PX,
+  VIEW_CUBE_VIEWPORT_PX,
   type ViewCubeFaceId,
   type ViewCubeFaceSpec,
   type ViewCubeFacet,
 } from '../lib/view-cube'
 
-/** Scissor viewport size and corner margin in CSS pixels. */
-const VIEW_CUBE_VIEWPORT_PX = 124
-const VIEW_CUBE_MARGIN_PX = 14
-/** Flatter CAD-like perspective sized so cube + ring never clip at any angle. */
-const CUBE_CAM_FOV_DEG = 22
-const CUBE_CAM_DIST = 10.1
 const SNAP_DURATION_MS = 280
 
 /**
  * Fusion 360–inspired matte architectural grey palette.
  *
  * Uses bright neutral albedos so PBR energy conservation under the world-fixed
- * studio rig lands on airy light-to-mid silver-grey tones instead of dark muddy
- * concrete, keeping dark charcoal typography effortlessly legible.
+ * Z-up studio rig lands on airy light-to-mid silver-grey tones instead of dark
+ * muddy concrete, keeping dark charcoal typography effortlessly legible.
  */
 const COLOR_FACE_BG = '#e4e7eb'
 const COLOR_FACE_HOVER_BG = '#c5dcf5'
@@ -36,20 +40,17 @@ const COLOR_BOW_HOVER_BG = '#bdd8f7'
 const COLOR_FACE_TEXT = '#2d333a'
 const COLOR_FACE_TEXT_HOVER = '#0f2942'
 const COLOR_BOW_TEXT = '#1d5a96'
+const COLOR_BOW_TEXT_HOVER = '#13426d'
 const COLOR_EDGE_BEVEL = 0xd3d8de
 const COLOR_CORNER_BEVEL = 0xc8ced6
 const COLOR_BEVEL_HOVER = 0x9ec4ec
 const COLOR_CREASE_LINE = 0x949ba5
 const CREASE_LINE_OPACITY = 0.34
 
-/** Subtle compass/horizon ring under the cube, anchored in the Z-up world frame. */
-const RING_Z = -CHAMFER_CUBE_HALF - 0.1
-const RING_INNER = 1.02
-const RING_OUTER = 1.07
 const RING_COLOR = 0x9aa3ad
-const RING_OPACITY = 0.22
+const RING_OPACITY = 0.24
 const BOW_TICK_COLOR = 0x4d9fe0
-const BOW_TICK_OPACITY = 0.72
+const BOW_TICK_OPACITY = 0.78
 
 /** Face canvas resolution — 512px keeps small rotated labels crisp on HiDPI. */
 const FACE_TEX_SIZE = 512
@@ -106,7 +107,13 @@ function paintFaceCanvas(
   ctx.font = `600 ${fontSize}px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = hovered ? COLOR_FACE_TEXT_HOVER : isBow ? COLOR_BOW_TEXT : COLOR_FACE_TEXT
+  ctx.fillStyle = isBow
+    ? hovered
+      ? COLOR_BOW_TEXT_HOVER
+      : COLOR_BOW_TEXT
+    : hovered
+      ? COLOR_FACE_TEXT_HOVER
+      : COLOR_FACE_TEXT
   ctx.fillText(face.label, size / 2, size / 2 + size * 0.015)
 }
 
@@ -164,10 +171,10 @@ export interface ViewCubeController {
  * Shared-renderer Fusion-inspired chamfered 3D ViewCube controller.
  *
  * Uses the viewer's existing WebGL canvas via `setViewport` + `setScissor` +
- * `clearDepth()` (no extra WebGL context). World-fixed studio lighting shades
- * each face naturally as the user orbits — TOP stays bright, side faces stay
- * distinct mid-grey, and underside cools into soft shadow — grounded over a
- * minimal Z-up ring with a subtle +X bow marker.
+ * `clearDepth()` (no extra WebGL context). World-fixed Z-up studio lighting
+ * shades each face naturally as the user orbits — TOP stays bright, sides
+ * stay balanced mid-grey, and underside cools into soft shadow — grounded
+ * over a minimal Z-up ring with a subtle +X bow marker.
  */
 export function createViewCubeController(
   renderer: THREE.WebGLRenderer,
@@ -178,10 +185,10 @@ export function createViewCubeController(
   const cubeCamera = new THREE.PerspectiveCamera(CUBE_CAM_FOV_DEG, 1, 0.1, 40)
   cubeCamera.up.set(0, 0, 1)
 
-  // World-fixed studio rig (never rotated with the camera) so each face keeps
-  // a natural, physically consistent brightness as the user orbits around it.
-  const ambient = new THREE.AmbientLight(0xffffff, 0.55)
+  // World-fixed Z-up studio rig (HemisphereLight defaults to +Y unless set!).
+  const ambient = new THREE.AmbientLight(0xffffff, 0.4)
   const hemi = new THREE.HemisphereLight(0xf8fafc, 0x6b7280, 1.45)
+  hemi.position.set(0, 0, 1)
   const key = new THREE.DirectionalLight(0xfffdf9, 1.15)
   key.position.set(3.2, -4.0, 5.5)
   const fill = new THREE.DirectionalLight(0xe6f0fa, 0.45)
@@ -203,7 +210,7 @@ export function createViewCubeController(
 
   // Small forward arrow pointing along +X (BOW) on the ring.
   const tickShape = new THREE.Shape()
-  tickShape.moveTo(RING_OUTER + 0.15, 0)
+  tickShape.moveTo(BOW_TICK_TIP_X, 0)
   tickShape.lineTo(RING_OUTER + 0.02, 0.075)
   tickShape.lineTo(RING_OUTER + 0.02, -0.075)
   tickShape.closePath()
@@ -322,6 +329,7 @@ export function createViewCubeController(
     color: COLOR_CREASE_LINE,
     transparent: true,
     opacity: CREASE_LINE_OPACITY,
+    depthWrite: false,
   })
   const creaseLines = new THREE.LineSegments(creaseGeom, creaseMat)
   creaseLines.scale.setScalar(1.0015)
@@ -330,6 +338,8 @@ export function createViewCubeController(
   const raycaster = new THREE.Raycaster()
   const ndc = new THREE.Vector2()
   const dirVec = new THREE.Vector3()
+  const savedViewport = new THREE.Vector4()
+  const savedScissor = new THREE.Vector4()
 
   let visible = true
   let hoveredIndex: number | null = null
@@ -344,6 +354,7 @@ export function createViewCubeController(
   let lastViewportW = 0
   let lastViewportH = 0
   let pendingClickIndex: number | null = null
+  let activePointerId: number | null = null
 
   const setHovered = (nextIndex: number | null) => {
     if (hoveredIndex === nextIndex) return
@@ -398,19 +409,20 @@ export function createViewCubeController(
     }
   }
 
-  /** Raycast a client pointer position against the top-right ViewCube viewport. */
+  /** Raycast a client pointer position against the clamped ViewCube viewport. */
   const pickFacetIndex = (clientX: number, clientY: number): number | null => {
     if (!visible || lastViewportW <= 0 || lastViewportH <= 0) return null
     const rect = dom.getBoundingClientRect()
-    const lx = clientX - rect.left
-    const ly = clientY - rect.top
-    const vx = rect.width - VIEW_CUBE_VIEWPORT_PX - VIEW_CUBE_MARGIN_PX
-    const vy = VIEW_CUBE_MARGIN_PX
-    if (lx < vx || lx > vx + VIEW_CUBE_VIEWPORT_PX || ly < vy || ly > vy + VIEW_CUBE_VIEWPORT_PX) {
-      return null
-    }
-    ndc.x = ((lx - vx) / VIEW_CUBE_VIEWPORT_PX) * 2 - 1
-    ndc.y = -((ly - vy) / VIEW_CUBE_VIEWPORT_PX) * 2 + 1
+    const mapped = clientPointToCubeNdc(
+      clientX - rect.left,
+      clientY - rect.top,
+      rect.width,
+      rect.height,
+      VIEW_CUBE_VIEWPORT_PX,
+      VIEW_CUBE_MARGIN_PX,
+    )
+    if (!mapped) return null
+    ndc.set(mapped.x, mapped.y)
     raycaster.setFromCamera(ndc, cubeCamera)
     const hits = raycaster.intersectObjects(hitMeshes, false)
     if (hits.length === 0) return null
@@ -418,29 +430,46 @@ export function createViewCubeController(
     return typeof idx === 'number' ? idx : null
   }
 
+  const clearPendingPointer = () => {
+    pendingClickIndex = null
+    activePointerId = null
+  }
+
   const onControlsStart = () => {
     anim = null
   }
   const onPointerMove = (e: PointerEvent) => {
+    // Do not highlight facets while the user is actively orbiting or dragging.
+    if (e.buttons !== 0 && activePointerId === null) {
+      setHovered(null)
+      return
+    }
     setHovered(pickFacetIndex(e.clientX, e.clientY))
   }
   const onPointerLeave = () => {
-    pendingClickIndex = null
+    clearPendingPointer()
+    setHovered(null)
+  }
+  const onPointerCancel = (e: PointerEvent) => {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return
+    clearPendingPointer()
     setHovered(null)
   }
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || activePointerId !== null) return
     const idx = pickFacetIndex(e.clientX, e.clientY)
     if (idx === null) return
     pendingClickIndex = idx
+    activePointerId = e.pointerId
     e.stopImmediatePropagation()
     e.preventDefault()
   }
   const onPointerUp = (e: PointerEvent) => {
-    if (pendingClickIndex === null) return
+    if (pendingClickIndex === null || e.pointerId !== activePointerId) return
     const idx = pickFacetIndex(e.clientX, e.clientY)
     const clicked = pendingClickIndex
-    pendingClickIndex = null
+    clearPendingPointer()
+    if (e.pointerType !== 'mouse') setHovered(null)
     if (idx === clicked) {
       e.stopImmediatePropagation()
       startSnap(entries[clicked].facet.normal)
@@ -450,6 +479,7 @@ export function createViewCubeController(
   controls.addEventListener('start', onControlsStart)
   dom.addEventListener('pointermove', onPointerMove)
   dom.addEventListener('pointerleave', onPointerLeave)
+  dom.addEventListener('pointercancel', onPointerCancel)
   dom.addEventListener('pointerdown', onPointerDown, true)
   dom.addEventListener('pointerup', onPointerUp, true)
 
@@ -477,24 +507,34 @@ export function createViewCubeController(
       if (!visible || viewportWidth <= 0 || viewportHeight <= 0) return
 
       const prevAutoClear = renderer.autoClear
-      const vx = Math.max(0, viewportWidth - VIEW_CUBE_VIEWPORT_PX - VIEW_CUBE_MARGIN_PX)
-      const vy = Math.max(0, viewportHeight - VIEW_CUBE_VIEWPORT_PX - VIEW_CUBE_MARGIN_PX)
+      const prevScissorTest = renderer.getScissorTest()
+      renderer.getViewport(savedViewport)
+      renderer.getScissor(savedScissor)
+
+      const rect = computeViewCubeViewportRect(
+        viewportWidth,
+        viewportHeight,
+        VIEW_CUBE_VIEWPORT_PX,
+        VIEW_CUBE_MARGIN_PX,
+      )
 
       renderer.autoClear = false
       renderer.setScissorTest(true)
-      renderer.setViewport(vx, vy, VIEW_CUBE_VIEWPORT_PX, VIEW_CUBE_VIEWPORT_PX)
-      renderer.setScissor(vx, vy, VIEW_CUBE_VIEWPORT_PX, VIEW_CUBE_VIEWPORT_PX)
+      renderer.setViewport(rect.x, rect.glY, rect.size, rect.size)
+      renderer.setScissor(rect.x, rect.glY, rect.size, rect.size)
       renderer.clearDepth()
       renderer.render(cubeScene, cubeCamera)
-      renderer.setScissorTest(false)
-      renderer.setViewport(0, 0, viewportWidth, viewportHeight)
+      renderer.setScissorTest(prevScissorTest)
+      renderer.setViewport(savedViewport)
+      renderer.setScissor(savedScissor)
       renderer.autoClear = prevAutoClear
     },
 
     setVisible(next) {
       visible = next
       if (!next) {
-        pendingClickIndex = null
+        anim = null
+        clearPendingPointer()
         setHovered(null)
       }
     },
@@ -505,11 +545,12 @@ export function createViewCubeController(
 
     dispose() {
       anim = null
-      pendingClickIndex = null
+      clearPendingPointer()
       setHovered(null)
       controls.removeEventListener('start', onControlsStart)
       dom.removeEventListener('pointermove', onPointerMove)
       dom.removeEventListener('pointerleave', onPointerLeave)
+      dom.removeEventListener('pointercancel', onPointerCancel)
       dom.removeEventListener('pointerdown', onPointerDown, true)
       dom.removeEventListener('pointerup', onPointerUp, true)
       for (const entry of entries) entry.dispose()

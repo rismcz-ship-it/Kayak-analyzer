@@ -1,20 +1,22 @@
 /**
- * Pure geometry and camera math for the interactive chamfered 3D ViewCube.
+ * Pure geometry, viewport, and camera math for the interactive chamfered 3D ViewCube.
  *
  * Conventions (matching `src/lib/geometry.ts`, `src/lib/viewer-conventions.ts`,
  * and `Viewer3D.tsx`):
  * - World frame is Z-up: +X = BOW, -X = STERN, +Z = TOP (deck),
  *   -Z = BOTTOM (keel).
- * - Lateral faces are labeled `RIGHT` (−Y) and `LEFT` (+Y), matching the
- *   paddler facing forward toward BOW (+X) with head toward TOP (+Z) — the
- *   same convention noted in `AGENTS.md`.
+ * - Lateral faces are labeled `RIGHT` (−Y) and `LEFT` (+Y) as fixed world-frame
+ *   view directions matching a paddler facing +X with +Z up *for an un-mirrored
+ *   frame*. Per `AGENTS.md`, `autoOrientToZUp()` mirrors Y on odd axis
+ *   permutations, so these labels do not guarantee boat starboard/port across
+ *   arbitrary STLs.
  * - Both viewers keep `camera.up = (0, 0, 1)`. To keep `OrbitControls` away
  *   from the zenith/nadir gimbal singularity (and keep BOW pointing right on
  *   screen), the snap directions for TOP and BOTTOM carry a tiny -Y tilt
  *   (0.057° off vertical).
  * - Camera transitions interpolate spherical angles (azimuth θ, polar φ) with
- *   shortest-arc wrapping so `BOW → TOP` turns the hull horizontal smoothly
- *   over the whole move instead of whipping 90° at the final frame, and
+ *   shortest-arc wrapping and preserve the true starting azimuth so both
+ *   entering and leaving TOP/BOTTOM rotate continuously and reversibly, and
  *   `BOW ↔ STERN` orbits levelly along the horizon.
  *
  * Zero React, DOM, or Three.js imports so `tests/verify-view-cube.ts` runs
@@ -61,6 +63,17 @@ export interface ViewCubeFacet {
   uvs?: readonly { u: number; v: number }[]
 }
 
+export interface ViewCubeViewportRect {
+  /** Left edge in CSS pixels (same for top-left DOM and bottom-left WebGL). */
+  x: number
+  /** Top edge in CSS pixels (DOM / pointer events). */
+  topY: number
+  /** Bottom edge in CSS pixels (WebGL `setViewport` / `setScissor`). */
+  glY: number
+  /** Square side length in CSS pixels. */
+  size: number
+}
+
 /** Tiny horizontal tilt applied to TOP/BOTTOM snap directions (≈ 0.057°). */
 const POLE_TILT = 1e-3
 
@@ -72,8 +85,20 @@ const POLE_TILT = 1e-3
 export const CHAMFER_CUBE_HALF = 1.0
 export const CHAMFER_SIZE = 0.11
 
+/** Shared scissor viewport, camera, and ring constants (locked by verify-view-cube.ts). */
+export const VIEW_CUBE_VIEWPORT_PX = 124
+export const VIEW_CUBE_MARGIN_PX = 14
+export const CUBE_CAM_FOV_DEG = 22
+export const CUBE_CAM_DIST = 9.5
+
+/** Subtle Z-up reference ring beneath the cube and its +X bow indicator tip. */
+export const RING_Z = -CHAMFER_CUBE_HALF - 0.1
+export const RING_INNER = 1.02
+export const RING_OUTER = 1.07
+export const BOW_TICK_TIP_X = RING_OUTER + 0.15
+
 /**
- * The six primary faces of the ViewCube in the frozen Z-up hull frame.
+ * The six primary faces of the ViewCube in the frozen Z-up world frame.
  * Every face satisfies `textDown × textRight = normal`.
  */
 export const VIEW_CUBE_FACES: readonly ViewCubeFaceSpec[] = [
@@ -132,6 +157,55 @@ export function getViewCubeFace(id: ViewCubeFaceId): ViewCubeFaceSpec {
   const face = VIEW_CUBE_FACES.find((entry) => entry.id === id)
   if (!face) throw new Error(`Unknown ViewCube face: ${id}`)
   return face
+}
+
+/**
+ * Compute the single clamped top-right square rectangle shared by both WebGL
+ * rendering (`x`, `glY`, `size`) and pointer hit-testing (`x`, `topY`, `size`)
+ * so they never drift apart on narrow or short stages.
+ */
+export function computeViewCubeViewportRect(
+  stageWidth: number,
+  stageHeight: number,
+  size: number = VIEW_CUBE_VIEWPORT_PX,
+  margin: number = VIEW_CUBE_MARGIN_PX,
+): ViewCubeViewportRect {
+  const w = Math.max(0, stageWidth)
+  const h = Math.max(0, stageHeight)
+  const s = Math.max(0, Math.min(size, w, h))
+  const x = Math.max(0, w - s - margin)
+  const topY = Math.max(0, Math.min(margin, h - s))
+  const glY = Math.max(0, h - s - topY)
+  return { x, topY, glY, size: s }
+}
+
+/**
+ * Map a canvas-local pointer position (CSS pixels, top-left origin) into
+ * normalized device coordinates (`[-1, 1]`) for the ViewCube camera, or
+ * `null` when outside the clamped ViewCube viewport rectangle.
+ */
+export function clientPointToCubeNdc(
+  localX: number,
+  localY: number,
+  stageWidth: number,
+  stageHeight: number,
+  size: number = VIEW_CUBE_VIEWPORT_PX,
+  margin: number = VIEW_CUBE_MARGIN_PX,
+): { x: number; y: number } | null {
+  if (stageWidth <= 0 || stageHeight <= 0 || size <= 0) return null
+  const rect = computeViewCubeViewportRect(stageWidth, stageHeight, size, margin)
+  if (
+    localX < rect.x ||
+    localX > rect.x + rect.size ||
+    localY < rect.topY ||
+    localY > rect.topY + rect.size
+  ) {
+    return null
+  }
+  return {
+    x: ((localX - rect.x) / rect.size) * 2 - 1,
+    y: -((localY - rect.topY) / rect.size) * 2 + 1,
+  }
 }
 
 export function normalizeVec3(v: Vec3Tuple): Vec3Tuple {
@@ -313,15 +387,24 @@ function wrapDeltaAngle(delta: number): number {
 }
 
 /**
+ * Azimuth around +Z (0 at −Y, +π/2 at +X BOW).
+ * Exact poles have `hypot(x, y) ≈ 0`; normalizing them to `0` avoids
+ * `atan2(0, -0) === π` and keeps them consistent with `POLE_TILT` toward −Y.
+ */
+function azimuthOf(v: Vec3Tuple): number {
+  if (Math.hypot(v.x, v.y) < 1e-6) return 0
+  return Math.atan2(v.x, -v.y)
+}
+
+/**
  * Interpolate a unit direction vector on the Z-up sphere using azimuth θ
  * (around +Z, 0 at −Y) and polar angle φ (from +Z).
  *
- * Compared to raw vector slerp, spherical interpolation guarantees:
- * - `BOW → TOP` smoothly turns the kayak horizontal across the whole move
- *   instead of whipping 90° right at the pole.
+ * Preserving both endpoints' true azimuths guarantees:
+ * - Leaving or entering TOP/BOTTOM rolls continuously with zero jump.
+ * - `interpolateDirection(A, B, t)` is the exact reverse of
+ *   `interpolateDirection(B, A, 1 - t)`.
  * - `BOW ↔ STERN` orbits levelly along the horizon with zero vertical dip.
- * - When starting from a pole (TOP/BOTTOM), keeps the destination azimuth so
- *   leaving a pole doesn't spin unnecessarily.
  */
 export function interpolateDirection(from: Vec3Tuple, to: Vec3Tuple, t: number): Vec3Tuple {
   const a = normalizeVec3(from)
@@ -332,17 +415,8 @@ export function interpolateDirection(from: Vec3Tuple, to: Vec3Tuple, t: number):
 
   const phiA = Math.acos(Math.max(-1, Math.min(1, a.z)))
   const phiB = Math.acos(Math.max(-1, Math.min(1, b.z)))
-  const rA = Math.hypot(a.x, a.y)
-  const rB = Math.hypot(b.x, b.y)
-
-  let thetaA = Math.atan2(a.x, -a.y)
-  const thetaB = Math.atan2(b.x, -b.y)
-
-  // When leaving a pole, azimuth is arbitrary — adopt the destination azimuth
-  // so the camera descends straight down a meridian. When arriving at a pole,
-  // keep the destination's POLE_TILT azimuth so the hull turns smoothly across
-  // the whole move instead of whipping 90° at t = 1.
-  if (rA < 2e-3 && rB >= 2e-3) thetaA = thetaB
+  const thetaA = azimuthOf(a)
+  const thetaB = azimuthOf(b)
 
   const theta = thetaA + wrapDeltaAngle(thetaB - thetaA) * clamped
   const phi = phiA + (phiB - phiA) * clamped
