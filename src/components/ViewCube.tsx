@@ -1,7 +1,6 @@
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
-  BOW_TICK_TIP_X,
   buildChamferedCubeFacets,
   CHAMFER_CUBE_HALF,
   CHAMFER_SIZE,
@@ -11,9 +10,6 @@ import {
   computeViewCubeViewportRect,
   easeOutCubic,
   interpolateDirection,
-  RING_INNER,
-  RING_OUTER,
-  RING_Z,
   snapDirectionForFace,
   snapDirectionForNormal,
   VIEW_CUBE_FACES,
@@ -46,11 +42,6 @@ const COLOR_CORNER_BEVEL = 0xc8ced6
 const COLOR_BEVEL_HOVER = 0x9ec4ec
 const COLOR_CREASE_LINE = 0x949ba5
 const CREASE_LINE_OPACITY = 0.34
-
-const RING_COLOR = 0x9aa3ad
-const RING_OPACITY = 0.24
-const BOW_TICK_COLOR = 0x4d9fe0
-const BOW_TICK_OPACITY = 0.78
 
 /** Face canvas resolution — 512px keeps small rotated labels crisp on HiDPI. */
 const FACE_TEX_SIZE = 512
@@ -173,8 +164,7 @@ export interface ViewCubeController {
  * Uses the viewer's existing WebGL canvas via `setViewport` + `setScissor` +
  * `clearDepth()` (no extra WebGL context). World-fixed Z-up studio lighting
  * shades each face naturally as the user orbits — TOP stays bright, sides
- * stay balanced mid-grey, and underside cools into soft shadow — grounded
- * over a minimal Z-up ring with a subtle +X bow marker.
+ * stay balanced mid-grey, and underside cools into soft shadow.
  */
 export function createViewCubeController(
   renderer: THREE.WebGLRenderer,
@@ -194,37 +184,6 @@ export function createViewCubeController(
   const fill = new THREE.DirectionalLight(0xe6f0fa, 0.45)
   fill.position.set(-4.5, 3.0, 1.2)
   cubeScene.add(ambient, hemi, key, fill)
-
-  // Subtle Z-up reference ring beneath the cube (Fusion compass feel, minimal).
-  const ringGeom = new THREE.RingGeometry(RING_INNER, RING_OUTER, 64)
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: RING_COLOR,
-    transparent: true,
-    opacity: RING_OPACITY,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  })
-  const ringMesh = new THREE.Mesh(ringGeom, ringMat)
-  ringMesh.position.z = RING_Z
-  cubeScene.add(ringMesh)
-
-  // Small forward arrow pointing along +X (BOW) on the ring.
-  const tickShape = new THREE.Shape()
-  tickShape.moveTo(BOW_TICK_TIP_X, 0)
-  tickShape.lineTo(RING_OUTER + 0.02, 0.075)
-  tickShape.lineTo(RING_OUTER + 0.02, -0.075)
-  tickShape.closePath()
-  const tickGeom = new THREE.ShapeGeometry(tickShape)
-  const tickMat = new THREE.MeshBasicMaterial({
-    color: BOW_TICK_COLOR,
-    transparent: true,
-    opacity: BOW_TICK_OPACITY,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  })
-  const tickMesh = new THREE.Mesh(tickGeom, tickMat)
-  tickMesh.position.z = RING_Z + 0.002
-  cubeScene.add(tickMesh)
 
   const facets = buildChamferedCubeFacets(CHAMFER_CUBE_HALF, CHAMFER_SIZE)
   const entries: FacetEntry[] = []
@@ -556,10 +515,6 @@ export function createViewCubeController(
       for (const entry of entries) entry.dispose()
       creaseGeom.dispose()
       creaseMat.dispose()
-      ringGeom.dispose()
-      ringMat.dispose()
-      tickGeom.dispose()
-      tickMat.dispose()
     },
   }
 }

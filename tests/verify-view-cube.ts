@@ -17,13 +17,11 @@
 //      reversible (`A->B` at `t` == `B->A` at `1-t`), wraps shortest-arc across
 //      ±π, normalizes exact poles, and keeps `BOW ↔ STERN` level.
 //   6. Viewport rect & client->NDC helpers agree on clamped narrow stages.
-//   7. Cube + compass ring + +X bow tick stay strictly inside NDC ±1 over
-//      sampled viewing directions.
+//   7. Cube stays strictly inside NDC ±1 over sampled viewing directions.
 //   8. `easeOutCubic` is monotonic on [0, 1] and clamps out-of-range inputs.
 
 import * as THREE from 'three'
 import {
-  BOW_TICK_TIP_X,
   buildChamferedCubeFacets,
   CHAMFER_CUBE_HALF,
   CHAMFER_SIZE,
@@ -35,8 +33,6 @@ import {
   getViewCubeFace,
   interpolateDirection,
   normalizeVec3,
-  RING_OUTER,
-  RING_Z,
   snapDirectionForFace,
   snapDirectionForNormal,
   type Vec3Tuple,
@@ -346,20 +342,11 @@ check(
 )
 check('NDC mapping rejects zero-size stage', clientPointToCubeNdc(10, 10, 0, 0, 124, 14) === null)
 
-// --- 7. Frustum fit: cube + ring + bow tick stay inside NDC ±1 -------------
+// --- 7. Frustum fit: cube stays inside NDC ±1 ------------------------------
 const samplePoints: Vec3Tuple[] = []
 for (const facet of facets) {
   for (const v of facet.vertices) samplePoints.push(v)
 }
-for (let i = 0; i < 32; i++) {
-  const angle = (i / 32) * Math.PI * 2
-  samplePoints.push({
-    x: Math.cos(angle) * RING_OUTER,
-    y: Math.sin(angle) * RING_OUTER,
-    z: RING_Z,
-  })
-}
-samplePoints.push({ x: BOW_TICK_TIP_X, y: 0, z: RING_Z + 0.002 })
 
 const fitCam = new THREE.PerspectiveCamera(CUBE_CAM_FOV_DEG, 1, 0.1, 40)
 fitCam.up.set(0, 0, 1)
@@ -384,7 +371,7 @@ for (let p = 0; p <= 8; p++) {
   }
 }
 check(
-  `frustum fit keeps cube + ring + tick inside ${VIEW_CUBE_VIEWPORT_PX}px (${VIEW_CUBE_MARGIN_PX}px margin)`,
+  `frustum fit keeps cube inside ${VIEW_CUBE_VIEWPORT_PX}px (${VIEW_CUBE_MARGIN_PX}px margin)`,
   maxNdc < 0.96,
   `maxNdc=${maxNdc.toFixed(4)}`,
 )

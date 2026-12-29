@@ -79,23 +79,17 @@ const POLE_TILT = 1e-3
 
 /**
  * Default chamfered cube half-extent and bevel cut depth.
- * Subtle 11% chamfer matches Fusion 360's ViewCube: reads unmistakably as a
- * crisp CAD cube while keeping every edge and corner gently softened.
+ * A bold 22% chamfer gives every edge a clearly readable flat bevel and every
+ * corner a larger triangular facet, matching Fusion 360's softer cube form.
  */
 export const CHAMFER_CUBE_HALF = 1.0
-export const CHAMFER_SIZE = 0.11
+export const CHAMFER_SIZE = 0.22
 
-/** Shared scissor viewport, camera, and ring constants (locked by verify-view-cube.ts). */
-export const VIEW_CUBE_VIEWPORT_PX = 124
+/** Shared scissor viewport and camera constants (locked by verify-view-cube.ts). */
+export const VIEW_CUBE_VIEWPORT_PX = 104
 export const VIEW_CUBE_MARGIN_PX = 14
 export const CUBE_CAM_FOV_DEG = 22
 export const CUBE_CAM_DIST = 9.5
-
-/** Subtle Z-up reference ring beneath the cube and its +X bow indicator tip. */
-export const RING_Z = -CHAMFER_CUBE_HALF - 0.1
-export const RING_INNER = 1.02
-export const RING_OUTER = 1.07
-export const BOW_TICK_TIP_X = RING_OUTER + 0.15
 
 /**
  * The six primary faces of the ViewCube in the frozen Z-up world frame.
