@@ -86,12 +86,6 @@ function paintFaceCanvas(
       : COLOR_FACE_BG
   ctx.fillRect(0, 0, size, size)
 
-  // Very subtle outer vignette so faces settle smoothly into the bevel seam.
-  const strokeW = Math.max(2, size * 0.008)
-  ctx.strokeStyle = hovered ? 'rgba(29, 90, 150, 0.28)' : 'rgba(45, 51, 58, 0.12)'
-  ctx.lineWidth = strokeW
-  ctx.strokeRect(strokeW / 2, strokeW / 2, size - strokeW, size - strokeW)
-
   // Balanced uppercase label sizing across 3–6 character names.
   const len = face.label.length
   const fontSize = len >= 6 ? 94 : len === 5 ? 106 : len === 4 ? 116 : 128

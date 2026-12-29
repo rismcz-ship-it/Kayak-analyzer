@@ -9,8 +9,9 @@
 //   2. Every primary face satisfies textDown × textRight = normal and assigns
 //      exact upright UVs (`u=1` along `textRight`, `v=1` along `-textDown`).
 //   3. `buildChamferedCubeFacets` produces a watertight 26-facet solid with
-//      clamped chamfer bounds, unit outward normals, CCW winding, and matched
-//      opposite edges.
+//      6 octagonal faces, 12 edge bevels, 8 hexagonal corner chamfers, clamped
+//      chamfer bounds, unit outward normals, CCW winding, and matched opposite
+//      edges.
 //   4. `snapDirectionForFace` / `snapDirectionForNormal` handle poles and
 //      non-poles properly and keep BOW (+X) pointing right on TOP/BOTTOM.
 //   5. Spherical `interpolateDirection` is continuous leaving/entering poles,
@@ -142,14 +143,15 @@ const edgeFacets = facets.filter((f) => f.kind === 'edge')
 const cornerFacets = facets.filter((f) => f.kind === 'corner')
 
 check('26 total facets', facets.length === 26, `got ${facets.length}`)
-check('6 primary face facets', faceFacets.length === 6, `got ${faceFacets.length}`)
+check('6 octagonal face facets', faceFacets.length === 6, `got ${faceFacets.length}`)
 check('12 edge bevel facets', edgeFacets.length === 12, `got ${edgeFacets.length}`)
-check('8 corner chamfer facets', cornerFacets.length === 8, `got ${cornerFacets.length}`)
+check('8 hexagonal corner chamfer facets', cornerFacets.length === 8, `got ${cornerFacets.length}`)
 
+const faceHalf = CHAMFER_CUBE_HALF - CHAMFER_SIZE
 const edgeCounts = new Map<string, number>()
 for (const facet of facets) {
   check(`${facet.id}: unit normal`, near(len(facet.normal), 1, 1e-6))
-  const expectedVerts = facet.kind === 'corner' ? 3 : 4
+  const expectedVerts = facet.kind === 'face' ? 8 : facet.kind === 'corner' ? 6 : 4
   check(`${facet.id}: vertex count ${expectedVerts}`, facet.vertices.length === expectedVerts)
 
   const v0 = facet.vertices[0]
@@ -162,21 +164,33 @@ for (const facet of facets) {
   check(`${facet.id}: planar vertices`, planar)
 
   if (facet.kind === 'face' && facet.faceId) {
-    check(`${facet.id}: carries 4 UVs`, facet.uvs?.length === 4)
+    check(`${facet.id}: carries 8 UVs`, facet.uvs?.length === 8)
     const spec = getViewCubeFace(facet.faceId)
     const uvs = facet.uvs ?? []
     const vs = facet.vertices
-    const tlIdx = uvs.findIndex((uv) => uv.u === 0 && uv.v === 1)
-    const trIdx = uvs.findIndex((uv) => uv.u === 1 && uv.v === 1)
-    const blIdx = uvs.findIndex((uv) => uv.u === 0 && uv.v === 0)
-    const brIdx = uvs.findIndex((uv) => uv.u === 1 && uv.v === 0)
-    check(`${facet.id}: UV corners complete`, tlIdx >= 0 && trIdx >= 0 && blIdx >= 0 && brIdx >= 0)
-    if (tlIdx >= 0 && trIdx >= 0 && blIdx >= 0) {
-      const rightDir = normalizeVec3(sub(vs[trIdx], vs[tlIdx]))
-      const downDir = normalizeVec3(sub(vs[blIdx], vs[tlIdx]))
-      check(`${facet.id}: UV +u aligns with textRight`, dot(rightDir, spec.textRight) > 0.999)
-      check(`${facet.id}: UV -v aligns with textDown`, dot(downDir, spec.textDown) > 0.999)
+    const center = {
+      x: spec.normal.x * CHAMFER_CUBE_HALF,
+      y: spec.normal.y * CHAMFER_CUBE_HALF,
+      z: spec.normal.z * CHAMFER_CUBE_HALF,
     }
+    let uvMatches = vs.length === uvs.length
+    for (let i = 0; i < vs.length; i++) {
+      const rel = sub(vs[i], center)
+      const right = dot(rel, spec.textRight)
+      const down = dot(rel, spec.textDown)
+      const eu = (right + faceHalf) / (2 * faceHalf)
+      const ev = (faceHalf - down) / (2 * faceHalf)
+      if (!near(uvs[i].u, eu, 1e-5) || !near(uvs[i].v, ev, 1e-5)) uvMatches = false
+    }
+    check(`${facet.id}: UVs map local textRight/textDown`, uvMatches)
+    const inside = uvs.every(
+      (uv) => uv.u >= -1e-6 && uv.u <= 1 + 1e-6 && uv.v >= -1e-6 && uv.v <= 1 + 1e-6,
+    )
+    check(`${facet.id}: UVs stay inside 0..1`, inside)
+    const cornersCut = !uvs.some(
+      (uv) => (uv.u < 1e-6 || uv.u > 1 - 1e-6) && (uv.v < 1e-6 || uv.v > 1 - 1e-6),
+    )
+    check(`${facet.id}: face corners are chamfered (octagon)`, cornersCut)
   }
 
   for (let i = 0; i < facet.vertices.length; i++) {

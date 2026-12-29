@@ -78,12 +78,15 @@ export interface ViewCubeViewportRect {
 const POLE_TILT = 1e-3
 
 /**
- * Default chamfered cube half-extent and bevel cut depth.
- * A bold 22% chamfer gives every edge a clearly readable flat bevel and every
- * corner a larger triangular facet, matching Fusion 360's softer cube form.
+ * Default chamfered cube half-extent and bevel cut depths.
+ * - `CHAMFER_SIZE` cuts the 12 cube edges (flat 45° edge bevels).
+ * - `CORNER_CHAMFER_SIZE` cuts the four corners of each primary face at 45°,
+ *   turning every square side into an octagon and every cube corner into a
+ *   hexagonal facet.
  */
 export const CHAMFER_CUBE_HALF = 1.0
 export const CHAMFER_SIZE = 0.22
+export const CORNER_CHAMFER_SIZE = 0.22
 
 /** Shared scissor viewport and camera constants (locked by verify-view-cube.ts). */
 export const VIEW_CUBE_VIEWPORT_PX = 104
@@ -245,44 +248,55 @@ function ensureCcw(vertices: Vec3Tuple[], outwardNormal: Vec3Tuple): Vec3Tuple[]
 
 /**
  * Build the watertight 26-facet chamfered cube:
- * - 6 square primary faces spanning `±f` (where `f = halfExtent - chamfer`)
- *   at distance `±halfExtent`
+ * - 6 octagonal primary faces (squares with 45°-cut corners) spanning `±f`
+ *   at distance `±halfExtent`, where `f = halfExtent - chamfer`
  * - 12 flat 45° edge chamfers setting every cube edge back cleanly
- * - 8 equilateral triangular corner chamfers softening every vertex
+ * - 8 hexagonal corner chamfers joining the cut face corners and edge bevels
  *
  * Every facet carries its exact outward unit normal and CCW vertex winding.
  */
 export function buildChamferedCubeFacets(
   halfExtent: number = CHAMFER_CUBE_HALF,
   chamfer: number = CHAMFER_SIZE,
+  cornerChamfer: number = CORNER_CHAMFER_SIZE,
 ): ViewCubeFacet[] {
   const h = halfExtent
   const c = Math.max(0.01, Math.min(chamfer, halfExtent * 0.45))
   const f = h - c
+  // Keep at least a short straight segment on each octagon side.
+  const a = Math.max(0.001, Math.min(cornerChamfer, f * 0.9))
+  const g = f - a
   const facets: ViewCubeFacet[] = []
 
-  // 6 primary square faces with exact upright UVs derived from textRight/textDown.
+  // 6 octagonal primary faces with exact upright UVs derived from textRight/textDown.
   for (const face of VIEW_CUBE_FACES) {
     const center = scaleVec3(face.normal, h)
-    const rx = scaleVec3(face.textRight, f)
-    const dy = scaleVec3(face.textDown, f)
-    const tl = addVec3(subVec3(center, rx), scaleVec3(dy, -1))
-    const tr = addVec3(addVec3(center, rx), scaleVec3(dy, -1))
-    const br = addVec3(addVec3(center, rx), dy)
-    const bl = addVec3(subVec3(center, rx), dy)
-    // Because textDown × textRight = normal, (TL, BL, BR, TR) is strictly CCW.
+    // CCW in (right, up) view coordinates, expressed as (right, down).
+    const local: readonly (readonly [number, number])[] = [
+      [-f, -g],
+      [-f, g],
+      [-g, f],
+      [g, f],
+      [f, g],
+      [f, -g],
+      [g, -f],
+      [-g, -f],
+    ]
+    const vertices: Vec3Tuple[] = []
+    const uvs: { u: number; v: number }[] = []
+    for (const [right, down] of local) {
+      vertices.push(
+        addVec3(addVec3(center, scaleVec3(face.textRight, right)), scaleVec3(face.textDown, down)),
+      )
+      uvs.push({ u: (right + f) / (2 * f), v: (f - down) / (2 * f) })
+    }
     facets.push({
       id: `face:${face.id}`,
       kind: 'face',
       faceId: face.id,
       normal: face.normal,
-      vertices: [tl, bl, br, tr],
-      uvs: [
-        { u: 0, v: 1 },
-        { u: 0, v: 0 },
-        { u: 1, v: 0 },
-        { u: 1, v: 1 },
-      ],
+      vertices,
+      uvs,
     })
   }
 
@@ -313,10 +327,10 @@ export function buildChamferedCubeFacets(
     for (const sa of signs) {
       for (const sb of signs) {
         const normal = normalizeVec3(makeVec(a, sa, b, sb, free, 0))
-        const v0 = makeVec(a, sa * h, b, sb * f, free, -f)
-        const v1 = makeVec(a, sa * h, b, sb * f, free, f)
-        const v2 = makeVec(a, sa * f, b, sb * h, free, f)
-        const v3 = makeVec(a, sa * f, b, sb * h, free, -f)
+        const v0 = makeVec(a, sa * h, b, sb * f, free, -g)
+        const v1 = makeVec(a, sa * h, b, sb * f, free, g)
+        const v2 = makeVec(a, sa * f, b, sb * h, free, g)
+        const v3 = makeVec(a, sa * f, b, sb * h, free, -g)
         facets.push({
           id: `edge:${sa > 0 ? '+' : '-'}${axisNames[a]}${sb > 0 ? '+' : '-'}${axisNames[b]}`,
           kind: 'edge',
@@ -327,19 +341,22 @@ export function buildChamferedCubeFacets(
     }
   }
 
-  // 8 equilateral triangular corner chamfers.
+  // 8 hexagonal corner chamfers joining the cut face corners and edge bevels.
   for (const sx of signs) {
     for (const sy of signs) {
       for (const sz of signs) {
         const normal = normalizeVec3({ x: sx, y: sy, z: sz })
-        const vx = { x: sx * h, y: sy * f, z: sz * f }
-        const vy = { x: sx * f, y: sy * h, z: sz * f }
-        const vz = { x: sx * f, y: sy * f, z: sz * h }
+        const va = { x: sx * h, y: sy * f, z: sz * g }
+        const vb = { x: sx * h, y: sy * g, z: sz * f }
+        const ve = { x: sx * f, y: sy * g, z: sz * h }
+        const vf = { x: sx * g, y: sy * f, z: sz * h }
+        const vd = { x: sx * g, y: sy * h, z: sz * f }
+        const vc = { x: sx * f, y: sy * h, z: sz * g }
         facets.push({
           id: `corner:${sx > 0 ? '+' : '-'}X${sy > 0 ? '+' : '-'}Y${sz > 0 ? '+' : '-'}Z`,
           kind: 'corner',
           normal,
-          vertices: ensureCcw([vx, vy, vz], normal),
+          vertices: ensureCcw([va, vb, ve, vf, vd, vc], normal),
         })
       }
     }
